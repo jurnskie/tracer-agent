@@ -17,4 +17,9 @@ return [
      */
     'token' => env('TRACER_TOKEN'),
 
+    /*
+     | Seconds to wait for the dashboard before a batch is dropped.
+     */
+    'timeout' => env('TRACER_TIMEOUT', 2),
+
 ];
