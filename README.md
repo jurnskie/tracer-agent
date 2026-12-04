@@ -4,20 +4,22 @@ A Laravel package that watches a monitored app and sends what it sees to a Trace
 
 ## Install
 
-The package is not on Packagist. Add it to the monitored app as a path repository (a local checkout of this repo) or a VCS repository.
+The package is not on Packagist. It lives in `packages/tracer-agent` of jurnskie/tracer, and a GitHub Action mirrors that folder to the private repository jurnskie/tracer-agent, because Composer installs a VCS package only from a repository root. Never push to the mirror directly.
 
 ```json
 {
     "repositories": [
-        { "type": "path", "url": "../tracer/packages/tracer-agent" }
+        { "type": "vcs", "url": "git@github.com:jurnskie/tracer-agent.git" }
     ]
 }
 ```
 
-For a VCS repository use `{ "type": "vcs", "url": "git@example.com:you/tracer.git" }` instead. Composer reads the package from the repository root, so a VCS install needs the package split into its own repository.
+Composer needs read access to the private repository, through your SSH key or a GitHub token in `auth.json`. For local development against a checkout use `{ "type": "path", "url": "../tracer/packages/tracer-agent" }` instead.
+
+To release a version, tag the monorepo with `agent-v1.0.0`; the mirror receives it as `v1.0.0`. Without a tag, require `jurnskie/tracer-agent:dev-main`.
 
 ```bash
-composer require jurnskie/tracer-agent:@dev
+composer require jurnskie/tracer-agent:dev-main
 ```
 
 Laravel discovers the service provider on its own. Then set two variables in the app's `.env`:
