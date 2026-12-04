@@ -1,0 +1,23 @@
+{
+    "name": "jurnskie/tracer-agent",
+    "description": "Collects requests, exceptions, queries and jobs from a Laravel app and sends them to a Tracer dashboard.",
+    "type": "library",
+    "license": "proprietary",
+    "require": {
+        "php": "^8.4",
+        "illuminate/support": "^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Tracer\\Agent\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Tracer\\Agent\\TracerAgentServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable"
+}
