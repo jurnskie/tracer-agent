@@ -4,17 +4,17 @@ A Laravel package that watches a monitored app and sends what it sees to a Trace
 
 ## Install
 
-The package is not on Packagist. It lives in `packages/tracer-agent` of jurnskie/tracer, and a GitHub Action mirrors that folder to the private repository jurnskie/tracer-agent, because Composer installs a VCS package only from a repository root. Never push to the mirror directly.
+The package is not on Packagist. It lives in `packages/tracer-agent` of jurnskie/tracer, and a GitHub Action mirrors that folder to the public repository jurnskie/tracer-agent, because Composer installs a VCS package only from a repository root. Never push to the mirror directly.
 
 ```json
 {
     "repositories": [
-        { "type": "vcs", "url": "git@github.com:jurnskie/tracer-agent.git" }
+        { "type": "vcs", "url": "https://github.com/jurnskie/tracer-agent" }
     ]
 }
 ```
 
-Composer needs read access to the private repository, through your SSH key or a GitHub token in `auth.json`. For local development against a checkout use `{ "type": "path", "url": "../tracer/packages/tracer-agent" }` instead.
+The repository is public, so Composer needs no credentials, also on a CI runner. For local development against a checkout use `{ "type": "path", "url": "../tracer/packages/tracer-agent" }` instead.
 
 To release a version, tag the monorepo with `agent-v1.0.0`; the mirror receives it as `v1.0.0`. Without a tag, require `jurnskie/tracer-agent:dev-main`.
 
@@ -45,6 +45,8 @@ Do not install the agent in the dashboard itself. It would record its own ingest
 - A job on a queue worker is its own trace, sent when the worker picks up the next job or stops. A sync job stays part of the request or command that dispatched it.
 - Sending is best effort. If the dashboard is down, slow or answers with an error, the batch is dropped and the app carries on. The agent never retries.
 - Query bindings are not recorded, only the SQL with its placeholders.
+- Queries on the connections in `ignore_connections` are skipped. The default is `fake`, the connection on which Statamic reports its flat-file (Stache) lookups as SQL while `app.debug` is on.
+- A request handled by a catch-all route, one whose parameter matches any path such as Statamic's `/{segments?}`, is grouped by its path, so each page gets its own row. A 404 on such a route stays grouped under the route.
 
 ## Tests
 

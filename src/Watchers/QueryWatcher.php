@@ -17,6 +17,10 @@ class QueryWatcher implements Watcher
 
     public function handle(QueryExecuted $event): void
     {
+        if (in_array($event->connectionName, (array) config('tracer-agent.ignore_connections', []), true)) {
+            return;
+        }
+
         $this->recorder->record(
             'query',
             [

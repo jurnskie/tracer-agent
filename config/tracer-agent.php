@@ -22,4 +22,10 @@ return [
      */
     'timeout' => env('TRACER_TIMEOUT', 2),
 
+    /*
+     | Database connections whose queries are not recorded. Statamic reports its flat-file (Stache) lookups as SQL
+     | on a connection named "fake" while app.debug is on; they never reach a database.
+     */
+    'ignore_connections' => ['fake'],
+
 ];

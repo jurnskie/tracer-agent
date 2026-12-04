@@ -39,6 +39,7 @@ class WatchersTest extends TestCase
             return 'ok';
         });
         $router->get('/boom', fn () => throw new RuntimeException('route broke'));
+        $router->get('/{segments?}', fn (?string $segments = null) => $segments === 'missing' ? abort(404) : 'page')->where('segments', '.*');
     }
 
     /** @return list<array<string, mixed>> */
@@ -83,6 +84,25 @@ class WatchersTest extends TestCase
             'route' => '/orders/{order}',
             'status' => 200,
         ], $entries[2]['payload']);
+    }
+
+    public function test_pages_of_a_catch_all_route_are_grouped_by_path_and_not_found_paths_by_route(): void
+    {
+        $this->get('/blog/hello-world')->assertOk();
+        $this->get('/missing')->assertNotFound();
+
+        $this->assertSame(['/blog/hello-world', '/{segments?}'], array_map(fn ($entry) => $entry['payload']['route'], $this->ofType('request')));
+    }
+
+    public function test_queries_on_an_ignored_connection_are_not_recorded(): void
+    {
+        $this->app['config']->set('database.connections.fake', ['driver' => 'sqlite', 'database' => ':memory:']);
+
+        DB::connection('fake')->select('select 1');
+        DB::select('select 2');
+        $this->app->terminate();
+
+        $this->assertSame(['select 2'], array_map(fn ($entry) => $entry['payload']['sql'], $this->ofType('query')));
     }
 
     public function test_an_exception_in_a_route_is_recorded_with_its_request(): void
