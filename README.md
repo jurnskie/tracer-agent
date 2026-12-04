@@ -40,7 +40,7 @@ Do not install the agent in the dashboard itself. It would record its own ingest
 
 - With `TRACER_ENABLED=false` or an empty `TRACER_TOKEN` the agent registers nothing.
 - Entries are buffered in memory and sent at the end of the HTTP request or console command, and after each queue job. A batch holds at most 500 entries. Larger buffers go out as several requests.
-- A job starts a new trace. Entries that are still pending when it starts are sent first.
+- A job on a queue worker is its own trace, sent when the worker picks up the next job or stops. A sync job stays part of the request or command that dispatched it.
 - Sending is best effort. If the dashboard is down, slow or answers with an error, the batch is dropped and the app carries on. The agent never retries.
 - Query bindings are not recorded, only the SQL with its placeholders.
 

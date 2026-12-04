@@ -3,6 +3,11 @@
 namespace Tracer\Agent\Tests\Feature;
 
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Queue\Events\JobFailed;
+use Illuminate\Queue\Events\JobProcessed;
+use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\Looping;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -25,6 +30,11 @@ class WatchersTest extends TestCase
         $router->get('/orders/{order}', function () {
             DB::select('select 1');
             DB::select('select 2 where 1 = 1');
+
+            return 'ok';
+        });
+        $router->get('/checkout', function () {
+            WorkingJob::dispatch();
 
             return 'ok';
         });
@@ -99,34 +109,63 @@ class WatchersTest extends TestCase
         $this->assertSame('reported', $this->ofType('exception')[0]['payload']['message']);
     }
 
-    public function test_a_processed_and_a_failed_job_each_send_their_own_batch(): void
+    public function test_a_sync_job_dispatched_in_a_request_stays_in_the_request_trace(): void
     {
-        WorkingJob::dispatch();
+        $this->get('/checkout')->assertOk();
+        $this->app->terminate();
 
-        try {
-            FailingJob::dispatch();
-            $this->fail('The failing job should throw.');
-        } catch (RuntimeException) {
-        }
-
-        $batches = array_map(fn ($request) => $request->data()['entries'], $this->sentRequests());
-        $this->assertCount(2, $batches);
-
-        $this->assertSame(['query', 'job'], array_column($batches[0], 'type'));
+        $this->assertCount(1, $this->sentRequests());
+        $this->assertSame(['query', 'job', 'request'], array_column($this->sentEntries(), 'type'));
+        $this->assertCount(1, array_unique(array_column($this->sentEntries(), 'trace_id')));
         $this->assertSame([
             'name' => WorkingJob::class,
             'queue' => 'sync',
             'connection' => 'sync',
             'status' => 'processed',
             'attempt' => 1,
-        ], $batches[0][1]['payload']);
+        ], $this->ofType('job')[0]['payload']);
+    }
 
-        $failed = end($batches[1]);
-        $this->assertSame('job', $failed['type']);
-        $this->assertSame('failed', $failed['payload']['status']);
-        $this->assertSame(FailingJob::class, $failed['payload']['name']);
+    public function test_a_failed_sync_job_is_recorded_as_failed(): void
+    {
+        try {
+            FailingJob::dispatch();
+            $this->fail('The failing job should throw.');
+        } catch (RuntimeException) {
+        }
 
+        $this->app->make(Recorder::class)->flush();
+
+        $this->assertSame('failed', $this->ofType('job')[0]['payload']['status']);
+    }
+
+    public function test_each_worker_job_is_its_own_trace_including_the_exception_reported_after_it_failed(): void
+    {
+        $first = $this->workerJob(WorkingJob::class);
+        event(new JobProcessing('redis', $first));
+        DB::select('select 1');
+        event(new JobProcessed('redis', $first));
+
+        $second = $this->workerJob(FailingJob::class);
+        $exception = new RuntimeException('job broke');
+        event(new JobProcessing('redis', $second));
+        event(new JobFailed('redis', $second, $exception));
+        report($exception);
+        event(new Looping('redis', 'default'));
+
+        $batches = array_map(fn ($request) => $request->data()['entries'], $this->sentRequests());
+        $this->assertCount(2, $batches);
+        $this->assertSame(['query', 'job'], array_column($batches[0], 'type'));
+        $this->assertSame(['job', 'exception'], array_column($batches[1], 'type'));
+        $this->assertSame('failed', $batches[1][0]['payload']['status']);
+        $this->assertSame('redis', $batches[1][0]['payload']['connection']);
+        $this->assertCount(1, array_unique(array_column($batches[1], 'trace_id')));
         $this->assertNotSame($batches[0][0]['trace_id'], $batches[1][0]['trace_id']);
+    }
+
+    private function workerJob(string $class): SyncJob
+    {
+        return new SyncJob($this->app, json_encode(['displayName' => $class, 'job' => $class]), 'redis', 'default');
     }
 
     public function test_more_than_500_buffered_entries_are_sent_as_two_requests(): void

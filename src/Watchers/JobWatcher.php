@@ -8,8 +8,16 @@ use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobReleasedAfterException;
+use Illuminate\Queue\Events\Looping;
+use Illuminate\Queue\Events\WorkerStopping;
 use Tracer\Agent\Recorder;
 
+/**
+ * A job on a queue worker is its own trace: it starts at JobProcessing and is sent
+ * when the worker loops or stops, so the exception the worker reports after
+ * JobFailed still lands in the job's trace. A sync job runs inside whatever
+ * dispatched it and stays part of that trace.
+ */
 class JobWatcher implements Watcher
 {
     /** @var array<int, float> */
@@ -23,12 +31,16 @@ class JobWatcher implements Watcher
         $events->listen(JobProcessed::class, fn (JobProcessed $event) => $this->finish($event->job, $event->connectionName, 'processed'));
         $events->listen(JobFailed::class, fn (JobFailed $event) => $this->finish($event->job, $event->connectionName, 'failed'));
         $events->listen(JobReleasedAfterException::class, fn (JobReleasedAfterException $event) => $this->finish($event->job, $event->connectionName, 'released'));
+        $events->listen(Looping::class, fn () => $this->recorder->flush());
+        $events->listen(WorkerStopping::class, fn () => $this->recorder->flush());
     }
 
     public function processing(JobProcessing $event): void
     {
-        $this->recorder->flush();
-        $this->recorder->startTrace();
+        if ($event->connectionName !== 'sync') {
+            $this->recorder->flush();
+            $this->recorder->startTrace();
+        }
 
         $this->started[spl_object_id($event->job)] = microtime(true);
     }
@@ -49,7 +61,5 @@ class JobWatcher implements Watcher
             ],
             $start === null ? null : (microtime(true) - $start) * 1000,
         );
-
-        $this->recorder->flush();
     }
 }
