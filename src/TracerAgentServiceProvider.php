@@ -2,8 +2,10 @@
 
 namespace Tracer\Agent;
 
+use Composer\Autoload\ClassLoader;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\ServiceProvider;
+use ReflectionClass;
 use Tracer\Agent\Watchers\ExceptionWatcher;
 use Tracer\Agent\Watchers\JobWatcher;
 use Tracer\Agent\Watchers\QueryWatcher;
@@ -31,6 +33,11 @@ class TracerAgentServiceProvider extends ServiceProvider
         ));
 
         $this->app->singleton(Recorder::class);
+        $this->app->singleton(Location::class, fn ($app) => new Location(
+            $app->basePath(),
+            $app->publicPath(),
+            dirname((new ReflectionClass(ClassLoader::class))->getFileName(), 2),
+        ));
     }
 
     public function boot(): void

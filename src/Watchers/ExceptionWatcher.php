@@ -4,14 +4,25 @@ namespace Tracer\Agent\Watchers;
 
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\View\ViewException;
 use Throwable;
+use Tracer\Agent\Location;
 use Tracer\Agent\Recorder;
 
 class ExceptionWatcher implements Watcher
 {
     private const MAX_FRAMES = 20;
 
-    public function __construct(private readonly Recorder $recorder) {}
+    /** Wrappers a view adds around the exception it failed on; the class and message come from the cause. */
+    private const VIEW_WRAPPERS = [
+        ViewException::class,
+        'Spatie\LaravelIgnition\Exceptions\ViewException',
+    ];
+
+    public function __construct(
+        private readonly Recorder $recorder,
+        private readonly Location $location,
+    ) {}
 
     public function register(Dispatcher $events): void
     {
@@ -26,17 +37,41 @@ class ExceptionWatcher implements Watcher
             return;
         }
 
+        $cause = $this->unwrapView($exception);
+
         $this->recorder->record(
             'exception',
             [
-                'class' => $exception::class,
-                'message' => $exception->getMessage() ?: $exception::class,
-                'file' => $exception->getFile(),
-                'line' => $exception->getLine(),
-                'trace' => $this->frames($exception),
+                'class' => $cause::class,
+                'message' => $cause->getMessage() ?: $cause::class,
+                'code' => (string) $cause->getCode(),
+                'file' => $this->location->relative($cause->getFile()),
+                'line' => $cause->getLine(),
+                'location' => $this->location->forException($exception),
+                'trace' => $this->frames($cause),
             ],
             null,
         );
+    }
+
+    private function unwrapView(Throwable $exception): Throwable
+    {
+        while ($this->isViewWrapper($exception) && $exception->getPrevious() !== null) {
+            $exception = $exception->getPrevious();
+        }
+
+        return $exception;
+    }
+
+    private function isViewWrapper(Throwable $exception): bool
+    {
+        foreach (self::VIEW_WRAPPERS as $wrapper) {
+            if ($exception instanceof $wrapper) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return list<array<string, mixed>> */
@@ -44,7 +79,7 @@ class ExceptionWatcher implements Watcher
     {
         return array_map(
             fn (array $frame) => array_filter([
-                'file' => $frame['file'] ?? null,
+                'file' => isset($frame['file']) ? $this->location->relative($frame['file']) : null,
                 'line' => $frame['line'] ?? null,
                 'function' => $frame['function'] ?? null,
                 'class' => $frame['class'] ?? null,

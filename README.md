@@ -45,6 +45,9 @@ Do not install the agent in the dashboard itself. It would record its own ingest
 - A job on a queue worker is its own trace, sent when the worker picks up the next job or stops. A sync job stays part of the request or command that dispatched it.
 - Sending is best effort. If the dashboard is down, slow or answers with an error, the batch is dropped and the app carries on. The agent never retries.
 - Query bindings are not recorded, only the SQL with its placeholders.
+- File paths are sent relative to the app's base path, so a zero-downtime deploy, which runs each release from a new directory, does not change them.
+- A query's `location` is the first app frame that ran it. A query that only package code ran points at the first package frame outside `laravel/framework`.
+- An exception's `location`, by which the dashboard groups it, is the line that threw it when that line is in the app, or else the first app frame that called into the vendor code that threw it. A view that failed to render is reported as the exception it failed on, located at the view.
 - Queries on the connections in `ignore_connections` are skipped. The default is `fake`, the connection on which Statamic reports its flat-file (Stache) lookups as SQL while `app.debug` is on.
 - A request handled by a catch-all route, one whose parameter matches any path such as Statamic's `/{segments?}`, is grouped by its path, so each page gets its own row. A 404 on such a route stays grouped under the route.
 

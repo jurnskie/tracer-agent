@@ -3,6 +3,7 @@
 namespace Tracer\Agent\Tests\Feature;
 
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
@@ -10,11 +11,16 @@ use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\View\ViewException;
+use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
+use Tracer\Agent\Location;
 use Tracer\Agent\Recorder;
 use Tracer\Agent\Tests\Support\FailingJob;
 use Tracer\Agent\Tests\Support\WorkingJob;
 use Tracer\Agent\Tests\TestCase;
+use Tracer\Agent\Watchers\ExceptionWatcher;
 
 class WatchersTest extends TestCase
 {
@@ -38,7 +44,11 @@ class WatchersTest extends TestCase
 
             return 'ok';
         });
-        $router->get('/boom', fn () => throw new RuntimeException('route broke'));
+        $router->get('/boom', fn () => throw new RuntimeException('route broke', 7));
+        $router->get('/broken-view', fn () => throw new ViewException(
+            'Undefined variable $order (View: '.base_path('resources/views/orders/show.blade.php').')', 0, 1, storage_path('framework/views/abc.php'), 3,
+            new InvalidArgumentException('Undefined variable $order'),
+        ));
         $router->get('/{segments?}', fn (?string $segments = null) => $segments === 'missing' ? abort(404) : 'page')->where('segments', '.*');
     }
 
@@ -114,11 +124,42 @@ class WatchersTest extends TestCase
 
         $this->assertSame(RuntimeException::class, $exception['payload']['class']);
         $this->assertSame('route broke', $exception['payload']['message']);
+        $this->assertSame('7', $exception['payload']['code']);
         $this->assertIsInt($exception['payload']['line']);
+        $this->assertStringEndsWith('tests/Feature/WatchersTest.php:'.$exception['payload']['line'], $exception['payload']['location']);
         $this->assertNotEmpty($exception['payload']['trace']);
         $this->assertLessThanOrEqual(20, count($exception['payload']['trace']));
         $this->assertSame(500, $request['payload']['status']);
         $this->assertSame($exception['trace_id'], $request['trace_id']);
+    }
+
+    #[Test]
+    public function a_view_exception_is_recorded_as_its_cause_located_at_the_view(): void
+    {
+        $this->get('/broken-view')->assertServerError();
+
+        $payload = $this->ofType('exception')[0]['payload'];
+
+        $this->assertSame(InvalidArgumentException::class, $payload['class']);
+        $this->assertSame('Undefined variable $order', $payload['message']);
+        $this->assertSame('resources/views/orders/show.blade.php', $payload['location']);
+    }
+
+    #[Test]
+    public function paths_inside_the_app_are_sent_relative_to_its_base_path(): void
+    {
+        $root = dirname(__DIR__, 2);
+        $recorder = $this->app->make(Recorder::class);
+        $watcher = new ExceptionWatcher($recorder, new Location($root, $root.'/public', $root.'/vendor'));
+
+        $watcher->handle(new MessageLogged('error', 'reported', ['exception' => new RuntimeException('reported')]));
+        $recorder->flush();
+
+        $payload = $this->ofType('exception')[0]['payload'];
+
+        $this->assertSame('tests/Feature/WatchersTest.php', $payload['file']);
+        $this->assertSame('tests/Feature/WatchersTest.php:'.$payload['line'], $payload['location']);
+        $this->assertStringNotContainsString(dirname(__DIR__, 2), json_encode($payload['trace']));
     }
 
     public function test_a_reported_exception_is_recorded(): void
