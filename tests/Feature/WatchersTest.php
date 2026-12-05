@@ -224,9 +224,47 @@ class WatchersTest extends TestCase
         $this->assertNotSame($batches[0][0]['trace_id'], $batches[1][0]['trace_id']);
     }
 
-    private function workerJob(string $class): SyncJob
+    /** @param  array<string, mixed>  $payload */
+    private function workerJob(string $class, array $payload = []): SyncJob
     {
-        return new SyncJob($this->app, json_encode(['displayName' => $class, 'job' => $class]), 'redis', 'default');
+        return new SyncJob($this->app, json_encode(['displayName' => $class, 'job' => $class] + $payload), 'redis', 'default');
+    }
+
+    #[Test]
+    public function a_worker_job_is_sent_with_the_trace_that_queued_it_as_its_parent(): void
+    {
+        $recorder = $this->app->make(Recorder::class);
+        $queuedBy = $recorder->traceId();
+        $payload = json_decode((fn () => $this->createPayload(new WorkingJob, 'default'))->call($this->app['queue']->connection('sync')), true);
+        $recorder->flush();
+
+        $this->assertSame($queuedBy, $payload['tracer']['parent_trace_id']);
+
+        $job = $this->workerJob(WorkingJob::class, ['tracer' => $payload['tracer']]);
+        event(new JobProcessing('redis', $job));
+        event(new JobProcessed('redis', $job));
+        event(new Looping('redis', 'default'));
+
+        $entry = $this->ofType('job')[0];
+        $this->assertSame($queuedBy, $entry['parent_trace_id']);
+        $this->assertNotSame($queuedBy, $entry['trace_id']);
+    }
+
+    #[Test]
+    public function a_worker_job_queued_without_a_trace_and_a_sync_job_have_no_parent(): void
+    {
+        $job = $this->workerJob(WorkingJob::class);
+        event(new JobProcessing('redis', $job));
+        event(new JobProcessed('redis', $job));
+        event(new Looping('redis', 'default'));
+
+        $this->get('/checkout')->assertOk();
+        $this->app->terminate();
+
+        $this->assertCount(2, $this->ofType('job'));
+        foreach ($this->ofType('job') as $entry) {
+            $this->assertArrayNotHasKey('parent_trace_id', $entry);
+        }
     }
 
     public function test_more_than_500_buffered_entries_are_sent_as_two_requests(): void

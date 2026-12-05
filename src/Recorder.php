@@ -19,20 +19,29 @@ class Recorder
 
     public function __construct(private readonly Transport $transport) {}
 
-    /** @param  array<string, mixed>  $payload */
-    public function record(string $type, array $payload, ?float $durationMs, ?DateTimeInterface $occurredAt = null): void
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  string|null  $parentTraceId  the trace that queued this job, for a job run on a queue worker
+     */
+    public function record(string $type, array $payload, ?float $durationMs, ?DateTimeInterface $occurredAt = null, ?string $parentTraceId = null): void
     {
         if ($this->flushing) {
             return;
         }
 
-        $this->buffer[] = [
+        $entry = [
             'type' => $type,
             'trace_id' => $this->traceId(),
             'occurred_at' => Carbon::instance($occurredAt ?? Carbon::now())->utc()->format('Y-m-d\TH:i:s.v\Z'),
             'duration_ms' => $durationMs === null ? null : round($durationMs, 3),
             'payload' => $payload,
         ];
+
+        if ($parentTraceId !== null) {
+            $entry['parent_trace_id'] = $parentTraceId;
+        }
+
+        $this->buffer[] = $entry;
     }
 
     public function traceId(): string
