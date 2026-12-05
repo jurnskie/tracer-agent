@@ -36,21 +36,23 @@ Optional settings:
 
 To change the defaults in a config file, run `php artisan vendor:publish --tag=tracer-agent-config`.
 
-Do not install the agent in the dashboard itself. It would record its own ingest requests.
+Do not install the agent in the dashboard itself. As a safeguard the agent marks its batches with an `X-Tracer-Agent` header and ignores requests that carry it or go to the configured ingest path, queries included.
 
 ## Behaviour
 
 - With `TRACER_ENABLED=false` or an empty `TRACER_TOKEN` the agent registers nothing.
-- Entries are buffered in memory and sent at the end of the HTTP request or console command, and after each queue job. A batch holds at most 500 entries. Larger buffers go out as several requests.
-- A job on a queue worker is its own trace, sent when the worker picks up the next job or stops. A sync job stays part of the request or command that dispatched it.
+- Entries are buffered in memory and sent at the end of the HTTP request or console command, and after each queue job. A batch holds at most 500 entries. Larger buffers go out as several requests. Once 5000 entries wait, a long command or worker run sends them before it ends.
+- A job on a queue worker is its own trace, sent when the worker picks up the next job or stops. A sync job, on whatever connection name, stays part of the request or command that dispatched it. A job put back on the queue is recorded as `released`.
 - Every queued job's payload carries the trace that queued it, under the `tracer` key. A job run on a queue worker is sent with that trace as its `parent_trace_id`, so the dashboard links the job to the request, command or job that queued it.
-- Sending is best effort. If the dashboard is down, slow or answers with an error, the batch is dropped and the app carries on. The agent never retries.
-- Query bindings are not recorded, only the SQL with its placeholders.
+- Sending is best effort. If the dashboard is down, slow or answers with an error, the batch is dropped and the app carries on. The agent never retries, and when the dashboard cannot be reached it skips the remaining batches of that flush instead of waiting a timeout for each.
+- Query bindings are not recorded, only the SQL with its placeholders. SQL is cut at 10000 characters and exception messages at 5000, below the dashboard's limits.
 - File paths are sent relative to the app's base path, so a zero-downtime deploy, which runs each release from a new directory, does not change them.
 - A query's `location` is the first app frame that ran it. A query that only package code ran points at the first package frame outside `laravel/framework`.
 - An exception's `location`, by which the dashboard groups it, is the line that threw it when that line is in the app, or else the first app frame that called into the vendor code that threw it. A view that failed to render is reported as the exception it failed on, located at the view.
 - Queries on the connections in `ignore_connections` are skipped. The default is `fake`, the connection on which Statamic reports its flat-file (Stache) lookups as SQL while `app.debug` is on.
-- A request handled by a catch-all route, one whose parameter matches any path such as Statamic's `/{segments?}`, is grouped by its path, so each page gets its own row. A 404 on such a route stays grouped under the route.
+- A request handled by a catch-all route, one whose parameter matches any path such as Statamic's `/{segments?}`, is grouped by its path, so each page gets its own row. A 404 on such a route stays grouped under the route, and a 404 that matched no route is grouped under `<404>`.
+- Route parameters whose name contains `token`, `hash`, `signature`, `secret` or `password` are replaced by `{name}` in the recorded path.
+- Durations start when the request reached the worker: under Octane at `RequestReceived`, otherwise at the newer of `LARAVEL_START` and `REQUEST_TIME_FLOAT`. Queries and jobs are placed at the moment they started.
 
 ## Tests
 

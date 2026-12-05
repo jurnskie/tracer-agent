@@ -10,7 +10,9 @@ use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobReleasedAfterException;
 use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Events\WorkerStopping;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Queue;
+use Illuminate\Support\Carbon;
 use Tracer\Agent\Recorder;
 
 /**
@@ -37,7 +39,7 @@ class JobWatcher implements Watcher
         Queue::createPayloadUsing(fn () => [self::PAYLOAD_KEY => ['parent_trace_id' => $this->recorder->traceId()]]);
 
         $events->listen(JobProcessing::class, $this->processing(...));
-        $events->listen(JobProcessed::class, fn (JobProcessed $event) => $this->finish($event->job, $event->connectionName, 'processed'));
+        $events->listen(JobProcessed::class, fn (JobProcessed $event) => $this->finish($event->job, $event->connectionName, $event->job->isReleased() ? 'released' : 'processed'));
         $events->listen(JobFailed::class, fn (JobFailed $event) => $this->finish($event->job, $event->connectionName, 'failed'));
         $events->listen(JobReleasedAfterException::class, fn (JobReleasedAfterException $event) => $this->finish($event->job, $event->connectionName, 'released'));
         $events->listen(Looping::class, fn () => $this->recorder->flush());
@@ -48,13 +50,19 @@ class JobWatcher implements Watcher
     {
         $parent = null;
 
-        if ($event->connectionName !== 'sync') {
+        if ($this->onWorker($event->job, $event->connectionName)) {
             $this->recorder->flush();
             $this->recorder->startTrace();
             $parent = $this->parentTraceId($event->job);
         }
 
         $this->started[spl_object_id($event->job)] = ['at' => microtime(true), 'parent' => $parent];
+    }
+
+    /** A sync connection may have any name, so the job class tells too. */
+    private function onWorker(Job $job, string $connection): bool
+    {
+        return $connection !== 'sync' && ! $job instanceof SyncJob;
     }
 
     private function finish(Job $job, string $connection, string $status): void
@@ -72,7 +80,8 @@ class JobWatcher implements Watcher
                 'attempt' => max(1, $job->attempts()),
             ],
             $started === null ? null : (microtime(true) - $started['at']) * 1000,
-            parentTraceId: $started['parent'] ?? null,
+            $started === null ? null : Carbon::createFromTimestamp($started['at'], 'UTC'),
+            $started['parent'] ?? null,
         );
     }
 

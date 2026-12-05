@@ -4,33 +4,54 @@ namespace Tracer\Agent\Watchers;
 
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Foundation\Http\Events\RequestHandled;
+use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use Tracer\Agent\Recorder;
 
 class RequestWatcher implements Watcher
 {
+    /** The route of a 404 that matched no route at all: one group for every path a scanner probes. */
+    public const NOT_FOUND_ROUTE = '<404>';
+
+    /** Below the dashboard's 2048 character limit. */
+    private const MAX_URI = 2000;
+
+    /** Route parameters whose values are secrets, matched as part of the name: token, reset_token, … */
+    private const SENSITIVE = ['token', 'hash', 'signature', 'secret', 'password'];
+
+    private const OCTANE_REQUEST_RECEIVED = 'Laravel\Octane\Events\RequestReceived';
+
+    /** When Octane handed the current request to the worker. */
+    private ?float $receivedAt = null;
+
     public function __construct(private readonly Recorder $recorder) {}
 
     public function register(Dispatcher $events): void
     {
         $events->listen(RequestHandled::class, $this->handle(...));
+
+        if (class_exists(self::OCTANE_REQUEST_RECEIVED)) {
+            $events->listen(self::OCTANE_REQUEST_RECEIVED, fn () => $this->receivedAt = microtime(true));
+        }
     }
 
     public function handle(RequestHandled $event): void
     {
         $request = $event->request;
-        $path = '/'.ltrim($request->path(), '/');
+        $route = $request->route();
+        $path = $this->maskedPath($request, $route instanceof Route ? $route : null);
         $status = $event->response->getStatusCode();
-        $start = defined('LARAVEL_START') ? LARAVEL_START : $request->server('REQUEST_TIME_FLOAT');
-        $start = is_numeric($start) ? (float) $start : null;
+        $start = $this->start($request);
+        $this->receivedAt = null;
 
         $this->recorder->record(
             'request',
             [
                 'method' => $request->method(),
-                'uri' => $path,
-                'route' => $this->route($request->route(), $path, $status),
+                'uri' => Str::limit($path, self::MAX_URI, ''),
+                'route' => $this->route($route, $path, $status),
                 'status' => $status,
             ],
             $start === null ? null : (microtime(true) - $start) * 1000,
@@ -39,18 +60,57 @@ class RequestWatcher implements Watcher
     }
 
     /**
+     * When the request started. LARAVEL_START is set once per process, so in a long-lived worker (Octane,
+     * FrankenPHP) it is hours old: the newer of it and REQUEST_TIME_FLOAT is this request's start.
+     */
+    private function start(Request $request): ?float
+    {
+        if ($this->receivedAt !== null) {
+            return $this->receivedAt;
+        }
+
+        $candidates = array_filter(
+            [defined('LARAVEL_START') ? LARAVEL_START : null, $request->server('REQUEST_TIME_FLOAT')],
+            fn ($value) => is_numeric($value),
+        );
+
+        return $candidates === [] ? null : (float) max($candidates);
+    }
+
+    /** The path with the values of secret route parameters replaced by {name}. */
+    private function maskedPath(Request $request, ?Route $route): string
+    {
+        $segments = explode('/', ltrim($request->path(), '/'));
+
+        foreach ($route?->parameters() ?? [] as $name => $value) {
+            if (! is_string($value) || $value === '' || ! Str::contains(strtolower((string) $name), self::SENSITIVE)) {
+                continue;
+            }
+
+            foreach ($segments as $index => $segment) {
+                if (rawurldecode($segment) === $value) {
+                    $segments[$index] = '{'.$name.'}';
+                }
+            }
+        }
+
+        return '/'.implode('/', $segments);
+    }
+
+    /**
      * The route the request is grouped by. A catch-all route, one parameter matching any path such as Statamic's
      * /{segments?}, serves every page of the site, so its pages are grouped by path instead. Not-found paths stay
-     * on the route, so scanners probing random paths do not create a group each.
+     * on the route, and a 404 that matched no route at all goes to NOT_FOUND_ROUTE, so scanners probing random
+     * paths do not create a group each.
      */
     private function route(mixed $route, string $path, int $status): ?string
     {
         if (! $route instanceof Route) {
-            return null;
+            return $status === 404 ? self::NOT_FOUND_ROUTE : null;
         }
 
         $catchesAll = array_filter($route->wheres, fn ($pattern) => is_string($pattern) && str_ends_with($pattern, '.*')) !== [];
 
-        return $catchesAll && $status !== 404 ? $path : '/'.ltrim($route->uri(), '/');
+        return $catchesAll && $status !== 404 ? Str::limit($path, self::MAX_URI, '') : '/'.ltrim($route->uri(), '/');
     }
 }

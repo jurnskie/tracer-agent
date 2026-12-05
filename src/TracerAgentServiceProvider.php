@@ -4,6 +4,8 @@ namespace Tracer\Agent;
 
 use Composer\Autoload\ClassLoader;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Http\Request;
+use Illuminate\Routing\Events\Routing;
 use Illuminate\Support\ServiceProvider;
 use ReflectionClass;
 use Tracer\Agent\Watchers\ExceptionWatcher;
@@ -56,7 +58,29 @@ class TracerAgentServiceProvider extends ServiceProvider
             $this->app->make($watcher)->register($events);
         }
 
+        // Routing starts before any controller or route middleware runs, also per request under Octane.
+        $events->listen(Routing::class, function (Routing $event) {
+            if ($this->isOwnTraffic($event->request)) {
+                $this->app->make(Recorder::class)->ignoreTrace();
+            }
+        });
+
         $this->app->terminating(fn () => $this->app->make(Recorder::class)->flush());
+    }
+
+    /**
+     * An ingest request sent by an agent, or one to this app's own configured ingest path: recording it
+     * would send a batch about the batch, forever.
+     */
+    private function isOwnTraffic(Request $request): bool
+    {
+        if ($request->hasHeader(HttpTransport::HEADER)) {
+            return true;
+        }
+
+        $path = parse_url((string) config('tracer-agent.endpoint'), PHP_URL_PATH);
+
+        return is_string($path) && trim($path, '/') !== '' && trim($path, '/') === trim($request->path(), '/');
     }
 
     private function isActive(): bool

@@ -4,6 +4,7 @@ namespace Tracer\Agent\Watchers;
 
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Str;
 use Illuminate\View\ViewException;
 use Throwable;
 use Tracer\Agent\Location;
@@ -12,6 +13,9 @@ use Tracer\Agent\Recorder;
 class ExceptionWatcher implements Watcher
 {
     private const MAX_FRAMES = 20;
+
+    /** Below the dashboard's 10000 character limit. */
+    private const MAX_MESSAGE = 5000;
 
     /** Wrappers a view adds around the exception it failed on; the class and message come from the cause. */
     private const VIEW_WRAPPERS = [
@@ -43,7 +47,7 @@ class ExceptionWatcher implements Watcher
             'exception',
             [
                 'class' => $cause::class,
-                'message' => $cause->getMessage() ?: $cause::class,
+                'message' => Str::limit($cause->getMessage() ?: $cause::class, self::MAX_MESSAGE),
                 'code' => (string) $cause->getCode(),
                 'file' => $this->location->relative($cause->getFile()),
                 'line' => $cause->getLine(),

@@ -2,6 +2,8 @@
 
 namespace Tracer\Agent\Tests\Feature;
 
+use Exception;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Queue\Events\JobFailed;
@@ -9,15 +11,18 @@ use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Jobs\SyncJob;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\View\ViewException;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\Test;
+use ReflectionProperty;
 use RuntimeException;
 use Tracer\Agent\Location;
 use Tracer\Agent\Recorder;
 use Tracer\Agent\Tests\Support\FailingJob;
+use Tracer\Agent\Tests\Support\WorkerJob;
 use Tracer\Agent\Tests\Support\WorkingJob;
 use Tracer\Agent\Tests\TestCase;
 use Tracer\Agent\Watchers\ExceptionWatcher;
@@ -41,6 +46,11 @@ class WatchersTest extends TestCase
         });
         $router->get('/checkout', function () {
             WorkingJob::dispatch();
+
+            return 'ok';
+        });
+        $router->post('/api/ingest', function () {
+            DB::select('select 1');
 
             return 'ok';
         });
@@ -225,9 +235,62 @@ class WatchersTest extends TestCase
     }
 
     /** @param  array<string, mixed>  $payload */
-    private function workerJob(string $class, array $payload = []): SyncJob
+    private function workerJob(string $class, array $payload = []): WorkerJob
     {
-        return new SyncJob($this->app, json_encode(['displayName' => $class, 'job' => $class] + $payload), 'redis', 'default');
+        return new WorkerJob($this->app, json_encode(['displayName' => $class, 'job' => $class] + $payload), 'redis', 'default');
+    }
+
+    public function test_a_sync_job_on_a_connection_with_another_name_stays_in_the_trace(): void
+    {
+        $this->app->make(Recorder::class)->record('query', ['sql' => 'select 1', 'connection' => 'testing', 'location' => null], 1.0);
+        $job = new SyncJob($this->app, json_encode(['displayName' => WorkingJob::class, 'job' => WorkingJob::class]), 'local', 'default');
+
+        event(new JobProcessing('local', $job));
+        event(new JobProcessed('local', $job));
+        $this->app->make(Recorder::class)->flush();
+
+        $this->assertCount(1, $this->sentRequests());
+        $this->assertCount(1, array_unique(array_column($this->sentEntries(), 'trace_id')));
+    }
+
+    public function test_a_job_released_back_onto_the_queue_is_recorded_as_released(): void
+    {
+        $job = $this->workerJob(WorkingJob::class);
+        event(new JobProcessing('redis', $job));
+        $job->release(10);
+        event(new JobProcessed('redis', $job));
+        event(new Looping('redis', 'default'));
+
+        $this->assertSame('released', $this->ofType('job')[0]['payload']['status']);
+    }
+
+    public function test_queries_and_jobs_are_placed_at_their_start(): void
+    {
+        $job = $this->workerJob(WorkingJob::class);
+        $before = microtime(true);
+        event(new JobProcessing('redis', $job));
+        usleep(20_000);
+        event(new QueryExecuted('select 1', [], 15.0, DB::connection()));
+        event(new JobProcessed('redis', $job));
+        event(new Looping('redis', 'default'));
+
+        $at = fn (array $entry) => Carbon::parse($entry['occurred_at'])->getPreciseTimestamp(3) / 1000;
+        $query = $this->ofType('query')[0];
+        $this->assertEqualsWithDelta($at($query) + $query['duration_ms'] / 1000, microtime(true), 0.05);
+        $this->assertEqualsWithDelta($before, $at($this->ofType('job')[0]), 0.01);
+    }
+
+    public function test_exception_files_are_relative_to_the_base_path_and_long_messages_are_cut(): void
+    {
+        $exception = new RuntimeException(str_repeat('m', 6000));
+        (new ReflectionProperty(Exception::class, 'file'))->setValue($exception, base_path('app/Billing.php'));
+
+        report($exception);
+        $this->app->terminate();
+
+        $payload = $this->ofType('exception')[0]['payload'];
+        $this->assertSame('app/Billing.php', $payload['file']);
+        $this->assertLessThanOrEqual(5003, mb_strlen($payload['message']));
     }
 
     #[Test]
@@ -311,6 +374,59 @@ class WatchersTest extends TestCase
         $this->app->make(Recorder::class)->flush();
 
         $this->assertSame(1, $attempts);
+    }
+
+    public function test_an_unreachable_dashboard_costs_one_attempt_however_many_batches_wait(): void
+    {
+        $attempts = 0;
+        Http::fake(function () use (&$attempts) {
+            $attempts++;
+
+            throw new ConnectionException('timed out');
+        });
+
+        for ($i = 0; $i < 1200; $i++) {
+            $this->recordQuery();
+        }
+        $this->app->make(Recorder::class)->flush();
+
+        $this->assertSame(1, $attempts);
+    }
+
+    public function test_a_full_buffer_is_sent_before_the_flush_and_keeps_its_trace(): void
+    {
+        for ($i = 0; $i < Recorder::MAX_BUFFER + 1; $i++) {
+            $this->recordQuery();
+        }
+
+        $this->assertCount(Recorder::MAX_BUFFER / Recorder::BATCH_SIZE, $this->sentRequests());
+
+        $this->app->make(Recorder::class)->flush();
+
+        $this->assertCount(Recorder::MAX_BUFFER / Recorder::BATCH_SIZE + 1, $this->sentRequests());
+        $this->assertCount(1, array_unique(array_column($this->sentEntries(), 'trace_id')));
+    }
+
+    public function test_ingest_requests_and_their_queries_are_not_recorded(): void
+    {
+        $this->withHeader('X-Tracer-Agent', '1')->get('/orders/7')->assertOk();
+        $this->app->terminate();
+        $this->assertSame([], $this->sentRequests());
+
+        $this->flushHeaders();
+        $this->post('/api/ingest')->assertOk();
+        $this->app->terminate();
+        $this->assertSame([], $this->sentRequests());
+
+        $this->get('/orders/7')->assertOk();
+        $this->assertSame(['query', 'query', 'request'], array_column($this->sentEntries(), 'type'));
+    }
+
+    public function test_requests_carry_the_agent_header(): void
+    {
+        $this->get('/orders/7')->assertOk();
+
+        $this->assertSame('1', $this->sentRequests()[0]->header('X-Tracer-Agent')[0]);
     }
 
     public function test_the_payloads_can_be_captured_as_a_dashboard_fixture(): void
