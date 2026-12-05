@@ -23,6 +23,13 @@ class Recorder
     /** Set while the current trace is the agent's own traffic: nothing is recorded until the next flush. */
     private bool $ignoring = false;
 
+    /**
+     * What the current trace did, counted apart from the buffer so a sent or dropped entry still counts.
+     *
+     * @var array{queries: int, jobs_queued: int}
+     */
+    private array $counts = ['queries' => 0, 'jobs_queued' => 0];
+
     public function __construct(private readonly Transport $transport) {}
 
     /**
@@ -33,6 +40,10 @@ class Recorder
     {
         if ($this->flushing || $this->ignoring) {
             return;
+        }
+
+        if ($type === 'query') {
+            $this->counts['queries']++;
         }
 
         $entry = [
@@ -55,6 +66,24 @@ class Recorder
         }
     }
 
+    /** Count a job the current trace pushed onto a queue. */
+    public function countQueuedJob(): void
+    {
+        if (! $this->flushing && ! $this->ignoring) {
+            $this->counts['jobs_queued']++;
+        }
+    }
+
+    /**
+     * The queries recorded and the jobs queued in the current trace so far.
+     *
+     * @return array{queries: int, jobs_queued: int}
+     */
+    public function counts(): array
+    {
+        return $this->counts;
+    }
+
     /** Drop what the current trace recorded so far and record nothing more until the next flush. */
     public function ignoreTrace(): void
     {
@@ -70,6 +99,7 @@ class Recorder
     public function startTrace(): void
     {
         $this->traceId = null;
+        $this->counts = ['queries' => 0, 'jobs_queued' => 0];
     }
 
     /** Send everything buffered, then forget it and the trace id, even when sending failed. */
@@ -83,6 +113,7 @@ class Recorder
         $this->buffer = [];
         $this->traceId = null;
         $this->ignoring = false;
+        $this->counts = ['queries' => 0, 'jobs_queued' => 0];
 
         $this->send($entries);
     }

@@ -98,12 +98,60 @@ class WatchersTest extends TestCase
         $this->assertSame('testing', $entries[0]['payload']['connection']);
         $this->assertMatchesRegularExpression('/WatchersTest\.php:\d+$/', $entries[0]['payload']['location']);
 
+        $request = $entries[2]['payload'];
+        $this->assertIsInt($request['memory']);
+        $this->assertGreaterThan(0, $request['memory']);
+        unset($request['memory']);
         $this->assertSame([
             'method' => 'GET',
             'uri' => '/orders/7',
             'route' => '/orders/{order}',
             'status' => 200,
-        ], $entries[2]['payload']);
+            'queries' => 2,
+            'jobs_queued' => 0,
+        ], $request);
+    }
+
+    #[Test]
+    public function a_request_counts_the_jobs_it_pushed_onto_a_queue_but_not_the_ones_it_ran_in_sync(): void
+    {
+        $recorder = $this->app->make(Recorder::class);
+        $queue = $this->app['queue']->connection('sync');
+        $push = fn (string $connection) => (fn () => $this->setConnectionName($connection)->createPayload(new WorkingJob, 'default'))->call($queue);
+
+        $push('redis');
+        $push('redis');
+        $push('sync');
+
+        $this->assertSame(['queries' => 0, 'jobs_queued' => 2], $recorder->counts());
+
+        $recorder->flush();
+
+        $this->assertSame(['queries' => 0, 'jobs_queued' => 0], $recorder->counts());
+    }
+
+    #[Test]
+    public function a_worker_job_sends_its_own_queries_and_peak_memory_and_a_sync_job_none(): void
+    {
+        $this->recordQuery();
+        $this->app->make(Recorder::class)->flush();
+
+        $job = $this->workerJob(WorkingJob::class);
+        event(new JobProcessing('redis', $job));
+        DB::select('select 1');
+        DB::select('select 2');
+        event(new JobProcessed('redis', $job));
+        event(new Looping('redis', 'default'));
+
+        $this->get('/checkout')->assertOk();
+        $this->app->terminate();
+
+        [$worker, $sync] = $this->ofType('job');
+        $this->assertSame(2, $worker['payload']['queries']);
+        $this->assertSame(0, $worker['payload']['jobs_queued']);
+        $this->assertGreaterThan(0, $worker['payload']['memory']);
+        $this->assertArrayNotHasKey('queries', $sync['payload']);
+        $this->assertArrayNotHasKey('memory', $sync['payload']);
     }
 
     public function test_pages_of_a_catch_all_route_are_grouped_by_path_and_not_found_paths_by_route(): void

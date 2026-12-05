@@ -33,7 +33,11 @@ class RequestWatcher implements Watcher
         $events->listen(RequestHandled::class, $this->handle(...));
 
         if (class_exists(self::OCTANE_REQUEST_RECEIVED)) {
-            $events->listen(self::OCTANE_REQUEST_RECEIVED, fn () => $this->receivedAt = microtime(true));
+            $events->listen(self::OCTANE_REQUEST_RECEIVED, function () {
+                $this->receivedAt = microtime(true);
+                // The worker's peak so far belongs to earlier requests.
+                memory_reset_peak_usage();
+            });
         }
     }
 
@@ -53,6 +57,8 @@ class RequestWatcher implements Watcher
                 'uri' => Str::limit($path, self::MAX_URI, ''),
                 'route' => $this->route($route, $path, $status),
                 'status' => $status,
+                ...$this->recorder->counts(),
+                'memory' => memory_get_peak_usage(true),
             ],
             $start === null ? null : (microtime(true) - $start) * 1000,
             $start === null ? null : Carbon::createFromTimestamp($start, 'UTC'),

@@ -23,20 +23,29 @@ use Tracer\Agent\Recorder;
  *
  * Every queued payload carries the trace that queued it, so a worker job is sent
  * with that trace as its parent_trace_id and the dashboard can link the two.
+ *
+ * A worker job also sends what it did: its queries, the jobs it queued and the peak
+ * memory of its run. A sync job does not: those belong to the trace it runs in.
  */
 class JobWatcher implements Watcher
 {
     /** The key under which a queued job's payload carries the trace that queued it. */
     public const PAYLOAD_KEY = 'tracer';
 
-    /** @var array<int, array{at: float, parent: ?string}> */
+    /** @var array<int, array{at: float, parent: ?string, worker: bool}> */
     private array $started = [];
 
     public function __construct(private readonly Recorder $recorder) {}
 
     public function register(Dispatcher $events): void
     {
-        Queue::createPayloadUsing(fn () => [self::PAYLOAD_KEY => ['parent_trace_id' => $this->recorder->traceId()]]);
+        Queue::createPayloadUsing(function (?string $connection) {
+            if ($connection !== 'sync') {
+                $this->recorder->countQueuedJob();
+            }
+
+            return [self::PAYLOAD_KEY => ['parent_trace_id' => $this->recorder->traceId()]];
+        });
 
         $events->listen(JobProcessing::class, $this->processing(...));
         $events->listen(JobProcessed::class, fn (JobProcessed $event) => $this->finish($event->job, $event->connectionName, $event->job->isReleased() ? 'released' : 'processed'));
@@ -49,14 +58,16 @@ class JobWatcher implements Watcher
     public function processing(JobProcessing $event): void
     {
         $parent = null;
+        $worker = $this->onWorker($event->job, $event->connectionName);
 
-        if ($this->onWorker($event->job, $event->connectionName)) {
+        if ($worker) {
             $this->recorder->flush();
             $this->recorder->startTrace();
             $parent = $this->parentTraceId($event->job);
+            memory_reset_peak_usage();
         }
 
-        $this->started[spl_object_id($event->job)] = ['at' => microtime(true), 'parent' => $parent];
+        $this->started[spl_object_id($event->job)] = ['at' => microtime(true), 'parent' => $parent, 'worker' => $worker];
     }
 
     /** A sync connection may have any name, so the job class tells too. */
@@ -78,6 +89,7 @@ class JobWatcher implements Watcher
                 'connection' => $connection,
                 'status' => $status,
                 'attempt' => max(1, $job->attempts()),
+                ...(($started['worker'] ?? false) ? [...$this->recorder->counts(), 'memory' => memory_get_peak_usage(true)] : []),
             ],
             $started === null ? null : (microtime(true) - $started['at']) * 1000,
             $started === null ? null : Carbon::createFromTimestamp($started['at'], 'UTC'),
