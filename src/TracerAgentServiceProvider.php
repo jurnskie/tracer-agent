@@ -43,7 +43,12 @@ class TracerAgentServiceProvider extends ServiceProvider
             (float) $app['config']->get('tracer-agent.timeout', 2),
         ));
 
-        $this->app->singleton(Recorder::class);
+        $this->app->singleton(Recorder::class, function ($app) {
+            $recorder = new Recorder($app->make(Transport::class));
+            $recorder->sample((float) config('tracer-agent.sample_rate', 1.0), (float) config('tracer-agent.keep_slower_than_ms', 1000));
+
+            return $recorder;
+        });
         $this->app->singleton(Lifecycle::class);
         $this->app->singleton(RequestWatcher::class);
         $this->app->singleton(Location::class, fn ($app) => new Location(

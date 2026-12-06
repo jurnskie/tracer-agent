@@ -2,10 +2,19 @@
 
 namespace Tracer\Agent;
 
+use Closure;
 use DateTimeInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 
+/**
+ * Buffers what the current trace records and sends it when the trace ends.
+ *
+ * Sampling is decided then, on the whole trace, not when it starts: a trace with an exception, a server error, a
+ * failed job or a request or job slower than keep_slower_than_ms is always sent, and so is one that already went
+ * out in part (a long command). Any other trace is kept one time in N, its entries sent with weight N so the
+ * dashboard counts each N times and its totals stay right.
+ */
 class Recorder
 {
     public const BATCH_SIZE = 500;
@@ -38,7 +47,53 @@ class Recorder
     /** @var array<string, int> entries recorded in the current trace, per type */
     private array $recorded = [];
 
-    public function __construct(private readonly Transport $transport) {}
+    /** Keep one trace in this many; 0 keeps none but the traces that are always kept. */
+    private int $every = 1;
+
+    /** The current trace's own rate (Http\Sample on its route), instead of $every. */
+    private ?int $traceEvery = null;
+
+    /** Whether part of the current trace was already sent, so it has to be kept whole. */
+    private bool $sentEarly = false;
+
+    private float $keepSlowerThanMs = INF;
+
+    /** @var Closure(int): bool whether a trace that is kept one time in N is kept this time */
+    private Closure $lottery;
+
+    public function __construct(private readonly Transport $transport)
+    {
+        $this->lottery = fn (int $every) => random_int(1, $every) === 1;
+    }
+
+    /** The sample rate for every trace (1 sends all, 0.1 one in ten) and the duration from which one is always kept. */
+    public function sample(float $rate, ?float $keepSlowerThanMs = null): void
+    {
+        $this->every = $this->every($rate);
+        $this->keepSlowerThanMs = $keepSlowerThanMs ?? INF;
+    }
+
+    /** The sample rate for the current trace only, as Http\Sample sets it for a route. */
+    public function sampleTrace(float $rate): void
+    {
+        $this->traceEvery = $this->every($rate);
+    }
+
+    /** @param  Closure(int): bool  $lottery  decides whether a trace kept one time in N is kept, for tests */
+    public function useLottery(Closure $lottery): void
+    {
+        $this->lottery = $lottery;
+    }
+
+    /** A rate as "one in N": 1 for 1 or more, 0 for 0 or less, otherwise 1 / rate rounded, at most 1000. */
+    private function every(float $rate): int
+    {
+        if ($rate >= 1) {
+            return 1;
+        }
+
+        return $rate <= 0 ? 0 : min((int) round(1 / $rate), 1000);
+    }
 
     /**
      * @param  array<string, mixed>  $payload
@@ -75,6 +130,7 @@ class Recorder
             $this->send($this->buffer);
             $this->buffer = [];
             $this->generation++;
+            $this->sentEarly = true;
         }
 
         return $key;
@@ -156,6 +212,8 @@ class Recorder
         $this->traceId = null;
         $this->counts = self::NO_COUNTS;
         $this->recorded = [];
+        $this->traceEvery = null;
+        $this->sentEarly = false;
     }
 
     /** Send everything buffered, then forget it and the trace id, even when sending failed. */
@@ -165,15 +223,56 @@ class Recorder
             return;
         }
 
-        $entries = $this->buffer;
+        $entries = $this->sampled($this->buffer, $this->traceEvery ?? $this->every, $this->sentEarly);
         $this->buffer = [];
         $this->generation++;
         $this->traceId = null;
         $this->ignoring = false;
         $this->counts = self::NO_COUNTS;
         $this->recorded = [];
+        $this->traceEvery = null;
+        $this->sentEarly = false;
 
         $this->send($entries);
+    }
+
+    /**
+     * The trace's entries as they should go out: all of them when it is always kept, none when the lottery drops it,
+     * or all with weight N when it is kept one time in N.
+     *
+     * @param  list<array<string, mixed>>  $entries
+     * @return list<array<string, mixed>>
+     */
+    private function sampled(array $entries, int $every, bool $sentEarly): array
+    {
+        if ($every === 1 || $entries === [] || $sentEarly || $this->alwaysKept($entries)) {
+            return $entries;
+        }
+        if ($every === 0 || ! ($this->lottery)($every)) {
+            return [];
+        }
+
+        return array_map(fn (array $entry) => [...$entry, 'weight' => $every], $entries);
+    }
+
+    /** @param  list<array<string, mixed>>  $entries */
+    private function alwaysKept(array $entries): bool
+    {
+        foreach ($entries as $entry) {
+            $failed = match ($entry['type']) {
+                'exception' => true,
+                'request' => (int) ($entry['payload']['status'] ?? 0) >= 500,
+                'job' => ($entry['payload']['status'] ?? null) === 'failed',
+                default => false,
+            };
+            $slow = in_array($entry['type'], ['request', 'job'], true) && ($entry['duration_ms'] ?? 0) >= $this->keepSlowerThanMs;
+
+            if ($failed || $slow) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

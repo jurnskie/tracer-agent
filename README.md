@@ -33,6 +33,7 @@ Optional settings:
 
 - `TRACER_ENABLED=false` turns collection off.
 - `TRACER_TIMEOUT=2` is the number of seconds to wait for the dashboard before a batch is dropped.
+- `TRACER_SAMPLE_RATE=1` sends every trace; `0.1` sends one in ten (the rate is rounded to one in N, at most 1000). The decision is made when the trace ends, so a trace with an exception, a server error or a failed job is always sent, and so is a request or job slower than `TRACER_KEEP_SLOWER_THAN_MS` (1000). The entries of a trace kept one time in N go out with `weight` N, and the dashboard counts them N times, so its totals and rates stay right. Set a route's own rate with the middleware: `->middleware(Sample::rate(0.1))`, `Sample::always()` or `Sample::never()` (`Tracer\Agent\Http\Sample`); `never` still sends the traces that are always kept.
 
 To change the defaults in a config file, run `php artisan vendor:publish --tag=tracer-agent-config`.
 
