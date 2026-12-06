@@ -24,6 +24,8 @@ use Tracer\Agent\Recorder;
  * Cache reads, writes and forgets, timed from the event before to the event after. Every operation is counted for
  * the trace; only the ones worth a row are recorded: misses, writes and forgets, and hits that took at least
  * SLOW_HIT_MS. A page that reads hundreds of keys (Statamic's Stache does) so sends its counts, not hundreds of rows.
+ * A forget that found no key is not recorded: Laravel reports it as failed, and Statamic forgets every asset's key
+ * on each page, so it would fill the trace with failures that are none.
  */
 class CacheWatcher implements Watcher
 {
@@ -97,7 +99,7 @@ class CacheWatcher implements Watcher
         $durationMs = $startedAt === null ? null : (microtime(true) - $startedAt) * 1000;
         $this->recorder->countCache($result, $durationMs ?? 0.0);
 
-        if ($result === 'hit' && ($durationMs ?? 0.0) < self::SLOW_HIT_MS) {
+        if ($result === 'forget_failed' || ($result === 'hit' && ($durationMs ?? 0.0) < self::SLOW_HIT_MS)) {
             return;
         }
         if ($this->recorder->recordedInTrace('cache') >= self::MAX_ENTRIES) {

@@ -29,6 +29,12 @@ class CacheWatcherTest extends TestCase
 
             return 'ok';
         });
+        $router->get('/forget-missing', function () {
+            Cache::forget('never-written');
+            Cache::forget('also-never-written');
+
+            return 'ok';
+        });
         $router->get('/busy', function () {
             foreach (range(1, CacheWatcher::MAX_ENTRIES + 25) as $n) {
                 Cache::get("missing:$n");
@@ -60,6 +66,15 @@ class CacheWatcherTest extends TestCase
         $this->assertSame(1, $request['payload']['cache']['misses']);
         $this->assertSame(1, $request['payload']['cache']['writes']);
         $this->assertGreaterThan(0, $request['payload']['cache']['ms']);
+    }
+
+    /** Laravel reports forgetting a key that is not there as failed; Statamic does that for every asset on a page. */
+    public function test_forgetting_a_key_that_was_not_there_is_not_recorded(): void
+    {
+        $this->get('/forget-missing')->assertOk();
+
+        $this->assertSame([], $this->ofType('cache'));
+        $this->assertCount(1, $this->ofType('request'));
     }
 
     public function test_a_trace_records_at_most_max_entries_but_counts_every_operation(): void
