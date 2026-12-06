@@ -20,6 +20,9 @@ class Recorder
 
     private bool $flushing = false;
 
+    /** Bumped whenever the buffer is emptied, so a key from record() never points at a later entry. */
+    private int $generation = 0;
+
     /** Set while the current trace is the agent's own traffic: nothing is recorded until the next flush. */
     private bool $ignoring = false;
 
@@ -35,11 +38,12 @@ class Recorder
     /**
      * @param  array<string, mixed>  $payload
      * @param  string|null  $parentTraceId  the trace that queued this job, for a job run on a queue worker
+     * @return string|null a key for amend() while the entry waits in the buffer, null when nothing was recorded
      */
-    public function record(string $type, array $payload, ?float $durationMs, ?DateTimeInterface $occurredAt = null, ?string $parentTraceId = null): void
+    public function record(string $type, array $payload, ?float $durationMs, ?DateTimeInterface $occurredAt = null, ?string $parentTraceId = null): ?string
     {
         if ($this->flushing || $this->ignoring) {
-            return;
+            return null;
         }
 
         if ($type === 'query') {
@@ -59,10 +63,29 @@ class Recorder
         }
 
         $this->buffer[] = $entry;
+        $key = $this->generation.':'.(count($this->buffer) - 1);
 
         if (count($this->buffer) >= self::MAX_BUFFER) {
             $this->send($this->buffer);
             $this->buffer = [];
+            $this->generation++;
+        }
+
+        return $key;
+    }
+
+    /**
+     * Change payload keys of an entry that is still buffered, for what is only known after it was recorded.
+     * An entry that was already sent stays as it went out.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function amend(string $key, array $payload): void
+    {
+        [$generation, $index] = array_map('intval', explode(':', $key, 2));
+
+        if ($generation === $this->generation && isset($this->buffer[$index])) {
+            $this->buffer[$index]['payload'] = [...$this->buffer[$index]['payload'], ...$payload];
         }
     }
 
@@ -88,6 +111,7 @@ class Recorder
     public function ignoreTrace(): void
     {
         $this->buffer = [];
+        $this->generation++;
         $this->ignoring = true;
     }
 
@@ -111,6 +135,7 @@ class Recorder
 
         $entries = $this->buffer;
         $this->buffer = [];
+        $this->generation++;
         $this->traceId = null;
         $this->ignoring = false;
         $this->counts = ['queries' => 0, 'jobs_queued' => 0];

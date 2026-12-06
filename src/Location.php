@@ -88,6 +88,12 @@ final class Location
         return $this->at($exception->getFile(), $exception->getLine());
     }
 
+    /** A file of the app itself: not vendor code, the framework, this agent or the entry scripts. */
+    public function isApp(string $file): bool
+    {
+        return ! $this->isVendor($file) && ! $this->isInternal($file);
+    }
+
     public function relative(string $file): string
     {
         return str_starts_with($file, $this->base) ? substr($file, strlen($this->base)) : $file;

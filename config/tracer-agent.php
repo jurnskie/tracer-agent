@@ -28,4 +28,10 @@ return [
      */
     'ignore_connections' => ['fake'],
 
+    /*
+     | Send the lines of source around the line that threw and around the first app frames of a stack trace.
+     | Only the app's own files are read, never vendor code. Turn off to keep source code in the app.
+     */
+    'capture_source' => env('TRACER_CAPTURE_SOURCE', true),
+
 ];

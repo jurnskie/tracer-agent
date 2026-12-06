@@ -55,7 +55,13 @@ Do not install the agent in the dashboard itself. As a safeguard the agent marks
 - Route parameters whose name contains `token`, `hash`, `signature`, `secret` or `password` are replaced by `{name}` in the recorded path.
 - A request sends its `phases`, back to back from its start: `bootstrap` (only when the process booted for this request, so not under Octane), `middleware`, `controller`, `render` and `middleware` again on the way out. The controller starts in a marker middleware the agent appends last to the matched route, and ends when the router starts preparing its response. A request stopped by middleware, or one that matched no route, is all `middleware`. When the controller throws, the route pipeline renders the exception, so that time counts towards `controller`. Sending the response and terminating are not measured.
 - Outgoing requests are the calls the app makes with Laravel's HTTP client (`Http::`), recorded in the trace that made them with method, URL, host, status, duration and the app frame that made the call. Only scheme, host, port and path are sent: the query string and credentials in the URL stay in the app. A call that got no response (a failed connection) has no status. Guzzle used directly, without the HTTP client, is not recorded.
+- An exception carries `handled`: `false` when it became the response of the request or made a worker job fail, `true` when the app caught and reported it itself inside a request or worker job, and `null` outside both (a command, a scheduled task), where the agent cannot tell.
+- The line that threw and the first five app frames of a stack trace carry `source`: the line itself and the five lines around it (`start` is the first line's number). Only the app's own files are read, never vendor code. Set `TRACER_CAPTURE_SOURCE=false` to keep source code in the app.
 - Durations start when the request reached the worker: under Octane at `RequestReceived`, otherwise at the newer of `LARAVEL_START` and `REQUEST_TIME_FLOAT`. Queries and jobs are placed at the moment they started.
+
+## Upgrading
+
+Deploy the dashboard before you upgrade the agent. A dashboard drops payload keys it does not know (`phases`, `handled`, `source`), but it answers 422 to an entry type it does not know and then stores nothing of that batch. This agent sends `outgoing_request` entries, so a dashboard older than the release that added them loses every batch that contains an outgoing call.
 
 ## Tests
 
