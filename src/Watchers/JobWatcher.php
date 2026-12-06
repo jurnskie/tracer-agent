@@ -13,6 +13,8 @@ use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Queue;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
+use Throwable;
 use Tracer\Agent\Recorder;
 
 /**
@@ -26,11 +28,17 @@ use Tracer\Agent\Recorder;
  *
  * A worker job also sends what it did: its queries, the jobs it queued and the peak
  * memory of its run. A sync job does not: those belong to the trace it runs in.
+ *
+ * A failed job carries the class and message of the exception that failed it, so the
+ * dashboard can say why even when the caller caught the exception and nothing reported it.
  */
 class JobWatcher implements Watcher
 {
     /** The key under which a queued job's payload carries the trace that queued it. */
     public const PAYLOAD_KEY = 'tracer';
+
+    /** Below the dashboard's 10000 character limit. */
+    private const MAX_MESSAGE = 5000;
 
     /** @var array<int, array{at: float, parent: ?string, worker: bool}> */
     private array $started = [];
@@ -49,7 +57,7 @@ class JobWatcher implements Watcher
 
         $events->listen(JobProcessing::class, $this->processing(...));
         $events->listen(JobProcessed::class, fn (JobProcessed $event) => $this->finish($event->job, $event->connectionName, $event->job->isReleased() ? 'released' : 'processed'));
-        $events->listen(JobFailed::class, fn (JobFailed $event) => $this->finish($event->job, $event->connectionName, 'failed'));
+        $events->listen(JobFailed::class, fn (JobFailed $event) => $this->finish($event->job, $event->connectionName, 'failed', $event->exception));
         $events->listen(JobReleasedAfterException::class, fn (JobReleasedAfterException $event) => $this->finish($event->job, $event->connectionName, 'released'));
         $events->listen(Looping::class, fn () => $this->recorder->flush());
         $events->listen(WorkerStopping::class, fn () => $this->recorder->flush());
@@ -76,7 +84,7 @@ class JobWatcher implements Watcher
         return $connection !== 'sync' && ! $job instanceof SyncJob;
     }
 
-    private function finish(Job $job, string $connection, string $status): void
+    private function finish(Job $job, string $connection, string $status, ?Throwable $exception = null): void
     {
         $started = $this->started[spl_object_id($job)] ?? null;
         unset($this->started[spl_object_id($job)]);
@@ -90,6 +98,10 @@ class JobWatcher implements Watcher
                 'status' => $status,
                 'attempt' => max(1, $job->attempts()),
                 ...(($started['worker'] ?? false) ? [...$this->recorder->counts(), 'memory' => memory_get_peak_usage(true)] : []),
+                ...($exception === null ? [] : ['error' => [
+                    'class' => $exception::class,
+                    'message' => Str::limit($exception->getMessage(), self::MAX_MESSAGE),
+                ]]),
             ],
             $started === null ? null : (microtime(true) - $started['at']) * 1000,
             $started === null ? null : Carbon::createFromTimestamp($started['at'], 'UTC'),

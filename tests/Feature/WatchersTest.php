@@ -258,7 +258,9 @@ class WatchersTest extends TestCase
 
         $this->app->make(Recorder::class)->flush();
 
-        $this->assertSame('failed', $this->ofType('job')[0]['payload']['status']);
+        $payload = $this->ofType('job')[0]['payload'];
+        $this->assertSame('failed', $payload['status']);
+        $this->assertSame(['class' => RuntimeException::class, 'message' => 'job broke'], $payload['error']);
     }
 
     public function test_each_worker_job_is_its_own_trace_including_the_exception_reported_after_it_failed(): void
