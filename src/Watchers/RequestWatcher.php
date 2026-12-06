@@ -149,10 +149,11 @@ class RequestWatcher implements Watcher
     }
 
     /**
-     * The route the request is grouped by. A catch-all route, one parameter matching any path such as Statamic's
-     * /{segments?}, serves every page of the site, so its pages are grouped by path instead. Not-found paths stay
-     * on the route, and a 404 that matched no route at all goes to NOT_FOUND_ROUTE, so scanners probing random
-     * paths do not create a group each.
+     * The route the request is grouped by. A catch-all route, a single parameter matching any path such as
+     * Statamic's /{segments?}, serves every page of the site, so its pages are grouped by path instead. A route
+     * with a fixed prefix before such a parameter, such as Glide's /img/{path}, serves one kind of thing (images)
+     * and stays one group. Not-found paths stay on the route, and a 404 that matched no route at all goes to
+     * NOT_FOUND_ROUTE, so scanners probing random paths do not create a group each.
      */
     private function route(mixed $route, string $path, int $status): ?string
     {
@@ -160,7 +161,8 @@ class RequestWatcher implements Watcher
             return $status === 404 ? self::NOT_FOUND_ROUTE : null;
         }
 
-        $catchesAll = array_filter($route->wheres, fn ($pattern) => is_string($pattern) && str_ends_with($pattern, '.*')) !== [];
+        $catchesAll = preg_match('/^\{(\w+)\??\}$/', trim($route->uri(), '/'), $parameter) === 1
+            && str_ends_with((string) ($route->wheres[$parameter[1]] ?? ''), '.*');
 
         return $catchesAll && $status !== 404 ? Str::limit($path, self::MAX_URI, '') : '/'.ltrim($route->uri(), '/');
     }

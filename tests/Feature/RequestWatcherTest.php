@@ -36,6 +36,20 @@ class RequestWatcherTest extends TestCase
         $this->assertSame([RequestWatcher::NOT_FOUND_ROUTE, RequestWatcher::NOT_FOUND_ROUTE], $routes);
     }
 
+    /** Statamic's /{segments?} serves every page, so pages are grouped by path; Glide's /img/{path} stays one group. */
+    public function test_only_a_route_that_is_one_catch_all_parameter_is_grouped_by_path(): void
+    {
+        $this->app['router']->get('/img/{path}', fn () => 'image')->where('path', '.*');
+        $this->app['router']->get('/{segments?}', fn () => 'page')->where('segments', '.*');
+
+        $this->get('/img/asset/abc/photo.jpg')->assertOk();
+        $this->get('/img/assets/logo.png')->assertOk();
+        $this->get('/over-ons')->assertOk();
+
+        $routes = collect($this->sentEntries())->where('type', 'request')->pluck('payload.route')->all();
+        $this->assertSame(['/img/{path}', '/img/{path}', '/over-ons'], $routes);
+    }
+
     public function test_secret_route_parameters_are_masked_in_the_uri(): void
     {
         $this->get('/reset-password/abc123secret')->assertOk();
