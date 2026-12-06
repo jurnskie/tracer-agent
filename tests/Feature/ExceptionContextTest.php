@@ -8,6 +8,7 @@ use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\Looping;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tracer\Agent\Recorder;
 use Tracer\Agent\Tests\Support\FailingJob;
 use Tracer\Agent\Tests\Support\WorkerJob;
@@ -26,6 +27,8 @@ class ExceptionContextTest extends TestCase
     {
         $router->get('/unhandled', fn () => throw new RuntimeException('nobody caught me'));
         $router->get('/deep', fn () => self::explode());
+        $router->get('/abort-500', fn () => abort(500, 'down for a moment'));
+        $router->get('/abort-404', fn () => abort(404));
         $router->get('/handled', function () {
             report(new RuntimeException('caught and reported'));
 
@@ -49,6 +52,34 @@ class ExceptionContextTest extends TestCase
         $this->get('/unhandled')->assertServerError();
 
         $this->assertFalse($this->exceptions()[0]['payload']['handled']);
+    }
+
+    /** Laravel does not report an HttpException, so a server error from abort(500) would leave no issue behind. */
+    public function test_a_server_error_rendered_from_an_unreported_exception_is_recorded_once_as_unhandled(): void
+    {
+        $this->get('/abort-500')->assertServerError();
+        $this->get('/unhandled')->assertServerError();
+        $this->get('/abort-404')->assertNotFound();
+
+        $exceptions = $this->exceptions();
+        $this->assertCount(2, $exceptions);
+        $this->assertSame(HttpException::class, $exceptions[0]['payload']['class']);
+        $this->assertSame('down for a moment', $exceptions[0]['payload']['message']);
+        $this->assertFalse($exceptions[0]['payload']['handled']);
+        $this->assertSame(RuntimeException::class, $exceptions[1]['payload']['class']);
+    }
+
+    public function test_the_503_of_maintenance_mode_is_not_recorded(): void
+    {
+        $this->app->maintenanceMode()->activate([]);
+
+        try {
+            $this->get('/abort-500')->assertServiceUnavailable();
+        } finally {
+            $this->app->maintenanceMode()->deactivate();
+        }
+
+        $this->assertSame([], $this->exceptions());
     }
 
     public function test_an_exception_reported_by_the_app_itself_is_handled(): void

@@ -20,7 +20,7 @@ use Tracer\Agent\Source;
 use WeakMap;
 
 /**
- * Reported exceptions, with whether the app handled them. Unhandled is the exception a request's response was
+ * Reported exceptions, and an unreported one a request's server error was rendered from, with whether the app handled them. Unhandled is the exception a request's response was
  * rendered from, or the one that made a worker job fail; any other exception reported inside a request or a
  * worker job was caught and reported by the app itself. Outside both, it is not known: handled is null.
  */
@@ -72,6 +72,12 @@ class ExceptionWatcher implements Watcher
             $exception = in_array(ResponseTrait::class, class_uses_recursive($event->response), true) ? $event->response->exception : null;
             if ($exception instanceof Throwable) {
                 $this->markUnhandled($exception);
+                // Laravel does not report some exceptions (abort(500) throws an HttpException): a server error
+                // rendered from one is still recorded, so it shows up as an issue. Not while the app is down for
+                // maintenance: its 503s during a deploy are no fault.
+                if ($event->response->getStatusCode() >= 500 && ! isset($this->recorded[$exception]) && ! app()->isDownForMaintenance()) {
+                    $this->record($exception);
+                }
             }
             $this->inRequest = false;
         });
@@ -106,10 +112,13 @@ class ExceptionWatcher implements Watcher
     {
         $exception = $event->context['exception'] ?? null;
 
-        if (! $exception instanceof Throwable) {
-            return;
+        if ($exception instanceof Throwable) {
+            $this->record($exception);
         }
+    }
 
+    private function record(Throwable $exception): void
+    {
         $cause = $this->unwrapView($exception);
         $withSource = (bool) config('tracer-agent.capture_source', true);
         $source = $withSource && $this->location->isApp($cause->getFile()) ? Source::around($cause->getFile(), $cause->getLine()) : null;
