@@ -37,18 +37,18 @@ class TracerAgentServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__.'/../config/tracer-agent.php', 'tracer-agent');
 
+        // The panel's settings for this environment, as the last ingest response gave them, before anything reads the config.
+        $this->app->singleton(RemoteSettings::class, fn ($app) => new RemoteSettings($app['config'], $app->storagePath('framework/tracer-agent-settings.json')));
+        $this->app->make(RemoteSettings::class)->applyStored();
+
         $this->app->singleton(Transport::class, fn ($app) => new HttpTransport(
             (string) $app['config']->get('tracer-agent.endpoint'),
             (string) $app['config']->get('tracer-agent.token'),
             (float) $app['config']->get('tracer-agent.timeout', 2),
+            $app->make(RemoteSettings::class),
         ));
 
-        $this->app->singleton(Recorder::class, function ($app) {
-            $recorder = new Recorder($app->make(Transport::class));
-            $recorder->sample((float) config('tracer-agent.sample_rate', 1.0), (float) config('tracer-agent.keep_slower_than_ms', 1000));
-
-            return $recorder;
-        });
+        $this->app->singleton(Recorder::class);
         $this->app->singleton(Lifecycle::class);
         $this->app->singleton(RequestWatcher::class);
         $this->app->singleton(Location::class, fn ($app) => new Location(

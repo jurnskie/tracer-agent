@@ -45,9 +45,14 @@ return [
      | N times, so its totals stay right. A trace with an exception, a server error or a failed job is always sent,
      | and so is a request or job slower than keep_slower_than_ms. Set a route's own rate with the
      | Tracer\Agent\Http\Sample middleware: Sample::rate(0.1), Sample::always() or Sample::never().
+     |
+     | The Tracer panel can set these per environment, sample_routes included ("GET /health" => 0); what it sets
+     | wins over the values here, and what it leaves empty keeps them.
      */
     'sample_rate' => env('TRACER_SAMPLE_RATE', 1.0),
 
     'keep_slower_than_ms' => env('TRACER_KEEP_SLOWER_THAN_MS', 1000),
+
+    'sample_routes' => [],
 
 ];

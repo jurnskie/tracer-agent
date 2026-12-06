@@ -47,16 +47,11 @@ class Recorder
     /** @var array<string, int> entries recorded in the current trace, per type */
     private array $recorded = [];
 
-    /** Keep one trace in this many; 0 keeps none but the traces that are always kept. */
-    private int $every = 1;
-
-    /** The current trace's own rate (Http\Sample on its route), instead of $every. */
+    /** The current trace's own rate (Http\\Sample on its route), instead of the configured ones. */
     private ?int $traceEvery = null;
 
     /** Whether part of the current trace was already sent, so it has to be kept whole. */
     private bool $sentEarly = false;
-
-    private float $keepSlowerThanMs = INF;
 
     /** @var Closure(int): bool whether a trace that is kept one time in N is kept this time */
     private Closure $lottery;
@@ -64,13 +59,6 @@ class Recorder
     public function __construct(private readonly Transport $transport)
     {
         $this->lottery = fn (int $every) => random_int(1, $every) === 1;
-    }
-
-    /** The sample rate for every trace (1 sends all, 0.1 one in ten) and the duration from which one is always kept. */
-    public function sample(float $rate, ?float $keepSlowerThanMs = null): void
-    {
-        $this->every = $this->every($rate);
-        $this->keepSlowerThanMs = $keepSlowerThanMs ?? INF;
     }
 
     /** The sample rate for the current trace only, as Http\Sample sets it for a route. */
@@ -223,7 +211,7 @@ class Recorder
             return;
         }
 
-        $entries = $this->sampled($this->buffer, $this->traceEvery ?? $this->every, $this->sentEarly);
+        $entries = $this->sampled($this->buffer, $this->traceEvery ?? $this->configuredEvery($this->buffer), $this->sentEarly);
         $this->buffer = [];
         $this->generation++;
         $this->traceId = null;
@@ -255,6 +243,28 @@ class Recorder
         return array_map(fn (array $entry) => [...$entry, 'weight' => $every], $entries);
     }
 
+    /**
+     * The rate tracer-agent config sets for this trace: its route's own in sample_routes ("GET /cart/{id}", as the
+     * dashboard names a route), or else sample_rate. Read when the trace is sent, so settings from the panel that
+     * arrived meanwhile count.
+     *
+     * @param  list<array<string, mixed>>  $entries
+     */
+    private function configuredEvery(array $entries): int
+    {
+        $routes = (array) config('tracer-agent.sample_routes', []);
+        foreach ($routes === [] ? [] : $entries as $entry) {
+            if ($entry['type'] === 'request') {
+                $name = $entry['payload']['method'].' '.($entry['payload']['route'] ?? $entry['payload']['uri']);
+                if (isset($routes[$name]) && is_numeric($routes[$name])) {
+                    return $this->every((float) $routes[$name]);
+                }
+            }
+        }
+
+        return $this->every((float) config('tracer-agent.sample_rate', 1.0));
+    }
+
     /** @param  list<array<string, mixed>>  $entries */
     private function alwaysKept(array $entries): bool
     {
@@ -265,7 +275,7 @@ class Recorder
                 'job' => ($entry['payload']['status'] ?? null) === 'failed',
                 default => false,
             };
-            $slow = in_array($entry['type'], ['request', 'job'], true) && ($entry['duration_ms'] ?? 0) >= $this->keepSlowerThanMs;
+            $slow = in_array($entry['type'], ['request', 'job'], true) && ($entry['duration_ms'] ?? 0) >= (float) config('tracer-agent.keep_slower_than_ms', 1000);
 
             if ($failed || $slow) {
                 return true;

@@ -71,7 +71,7 @@ class SamplingTest extends TestCase
 
     public function test_a_slow_request_is_always_sent(): void
     {
-        $this->app->make(Recorder::class)->sample(0.1, 0);
+        config(['tracer-agent.keep_slower_than_ms' => 0]);
 
         $this->get('/ok')->assertOk();
 
