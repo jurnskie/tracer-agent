@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
+use Tracer\Agent\Lifecycle;
 use Tracer\Agent\Recorder;
 
 class RequestWatcher implements Watcher
@@ -26,7 +27,7 @@ class RequestWatcher implements Watcher
     /** When Octane handed the current request to the worker. */
     private ?float $receivedAt = null;
 
-    public function __construct(private readonly Recorder $recorder) {}
+    public function __construct(private readonly Recorder $recorder, private readonly Lifecycle $lifecycle) {}
 
     public function register(Dispatcher $events): void
     {
@@ -48,6 +49,7 @@ class RequestWatcher implements Watcher
         $path = $this->maskedPath($request, $route instanceof Route ? $route : null);
         $status = $event->response->getStatusCode();
         $start = $this->start($request);
+        $end = microtime(true);
         $this->receivedAt = null;
 
         $this->recorder->record(
@@ -59,8 +61,9 @@ class RequestWatcher implements Watcher
                 'status' => $status,
                 ...$this->recorder->counts(),
                 'memory' => memory_get_peak_usage(true),
+                'phases' => $start === null ? null : $this->lifecycle->phases($start, $end),
             ],
-            $start === null ? null : (microtime(true) - $start) * 1000,
+            $start === null ? null : ($end - $start) * 1000,
             $start === null ? null : Carbon::createFromTimestamp($start, 'UTC'),
         );
     }

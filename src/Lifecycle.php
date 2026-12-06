@@ -1,0 +1,99 @@
+<?php
+
+namespace Tracer\Agent;
+
+/**
+ * When the current request passed each point of Laravel's lifecycle, as microtime(true), turned into the
+ * phases of the request: bootstrap, middleware, controller, render and middleware again on the way out.
+ * Only points that were passed become phases, so a request stopped by middleware is all middleware.
+ */
+class Lifecycle
+{
+    private ?float $booted = null;
+
+    private ?float $controllerStarted = null;
+
+    private ?float $controllerEnded = null;
+
+    private ?float $rendered = null;
+
+    public function booted(?float $at = null): void
+    {
+        $this->booted = $at ?? microtime(true);
+    }
+
+    /** A new request in a long-lived worker: what the previous one passed is not this one's. */
+    public function reset(): void
+    {
+        $this->controllerStarted = $this->controllerEnded = $this->rendered = null;
+    }
+
+    /** Called by MarkController, the innermost route middleware, right before the controller runs. */
+    public function controllerStarting(?float $at = null): void
+    {
+        $this->controllerStarted = $at ?? microtime(true);
+        $this->controllerEnded = $this->rendered = null;
+    }
+
+    /** The router turns what the controller returned into a response: the first time after the controller ran. */
+    public function preparingResponse(?float $at = null): void
+    {
+        if ($this->controllerStarted !== null && $this->controllerEnded === null) {
+            $this->controllerEnded = $at ?? microtime(true);
+        }
+    }
+
+    public function responsePrepared(?float $at = null): void
+    {
+        if ($this->controllerEnded !== null && $this->rendered === null) {
+            $this->rendered = $at ?? microtime(true);
+        }
+    }
+
+    /**
+     * The phases between the request's start and its end, back to back, in milliseconds from the start.
+     *
+     * @return list<array{name: string, offset_ms: float, duration_ms: float}>
+     */
+    public function phases(float $start, float $end): array
+    {
+        $within = fn (?float $at) => $at !== null && $at > $start && $at <= $end;
+        $marks = [];
+
+        // A worker booted before the request (Octane, a test) has no bootstrap of its own.
+        if ($within($this->booted)) {
+            $marks[] = ['bootstrap', $this->booted];
+        }
+
+        if ($within($this->controllerStarted)) {
+            $marks[] = ['middleware', $this->controllerStarted];
+            if ($within($this->controllerEnded)) {
+                $marks[] = ['controller', $this->controllerEnded];
+                if ($within($this->rendered)) {
+                    $marks[] = ['render', $this->rendered];
+                    $marks[] = ['middleware', $end];
+                } else {
+                    $marks[] = ['render', $end];
+                }
+            } else {
+                // No response was prepared after the controller: it lasts until the request was handled.
+                $marks[] = ['controller', $end];
+            }
+        } else {
+            $marks[] = ['middleware', $end];
+        }
+
+        $phases = [];
+        $cursor = $start;
+        foreach ($marks as [$name, $at]) {
+            $phases[] = [
+                'name' => $name,
+                'offset_ms' => round(($cursor - $start) * 1000, 3),
+                'duration_ms' => round(($at - $cursor) * 1000, 3),
+            ];
+            $cursor = $at;
+        }
+
+        return $phases;
+    }
+}
