@@ -4,8 +4,9 @@ namespace Tracer\Agent;
 
 /**
  * When the current request passed each point of Laravel's lifecycle, as microtime(true), turned into the
- * phases of the request: bootstrap, middleware, controller, render and middleware again on the way out.
- * Only points that were passed become phases, so a request stopped by middleware is all middleware.
+ * phases of the request: bootstrap, middleware, controller, render and middleware again on the way out, then,
+ * once the response is handled, sending it and terminating. Only points that were passed become phases, so a
+ * request stopped by middleware is all middleware.
  */
 class Lifecycle
 {
@@ -17,6 +18,8 @@ class Lifecycle
 
     private ?float $rendered = null;
 
+    private ?float $terminatingStarted = null;
+
     public function booted(?float $at = null): void
     {
         $this->booted = $at ?? microtime(true);
@@ -25,7 +28,7 @@ class Lifecycle
     /** A new request in a long-lived worker: what the previous one passed is not this one's. */
     public function reset(): void
     {
-        $this->controllerStarted = $this->controllerEnded = $this->rendered = null;
+        $this->controllerStarted = $this->controllerEnded = $this->rendered = $this->terminatingStarted = null;
     }
 
     /** Called by MarkController, the innermost route middleware, right before the controller runs. */
@@ -48,6 +51,42 @@ class Lifecycle
         if ($this->controllerEnded !== null && $this->rendered === null) {
             $this->rendered = $at ?? microtime(true);
         }
+    }
+
+    /** The kernel starts terminating: the response has been sent. */
+    public function terminating(?float $at = null): void
+    {
+        $this->terminatingStarted = $at ?? microtime(true);
+    }
+
+    /**
+     * The phases after the request was handled, in milliseconds from its start: sending the response, until the
+     * kernel starts terminating, and terminating (terminable middleware and terminating callbacks) until $end.
+     * Empty when the kernel did not terminate after the request was handled.
+     *
+     * @return list<array{name: string, offset_ms: float, duration_ms: float}>
+     */
+    public function afterResponse(float $start, float $handled, float $end): array
+    {
+        $terminating = $this->terminatingStarted;
+        if ($terminating === null || $terminating < $handled || $terminating > $end) {
+            return [];
+        }
+
+        return [
+            $this->phase('sending', $start, $handled, $terminating),
+            $this->phase('terminating', $start, $terminating, $end),
+        ];
+    }
+
+    /** @return array{name: string, offset_ms: float, duration_ms: float} */
+    private function phase(string $name, float $start, float $from, float $to): array
+    {
+        return [
+            'name' => $name,
+            'offset_ms' => round(($from - $start) * 1000, 3),
+            'duration_ms' => round(($to - $from) * 1000, 3),
+        ];
     }
 
     /**
@@ -86,11 +125,7 @@ class Lifecycle
         $phases = [];
         $cursor = $start;
         foreach ($marks as [$name, $at]) {
-            $phases[] = [
-                'name' => $name,
-                'offset_ms' => round(($cursor - $start) * 1000, 3),
-                'duration_ms' => round(($at - $cursor) * 1000, 3),
-            ];
+            $phases[] = $this->phase($name, $start, $cursor, $at);
             $cursor = $at;
         }
 

@@ -24,6 +24,8 @@ class RequestPhasesTest extends TestCase
             return 'ok';
         });
         $router->get('/denied', fn () => 'never')->middleware(DenyAll::class);
+        $router->get('/slow-terminate', fn () => 'ok')->middleware(SlowTerminate::class);
+        $router->get('/flights', [FlightController::class, 'index']);
         $router->get('/throws', function () {
             usleep(10_000);
             throw new \RuntimeException('boom');
@@ -43,12 +45,13 @@ class RequestPhasesTest extends TestCase
         $this->get('/slow-controller')->assertOk();
 
         $phases = $this->phases();
-        $this->assertSame(['middleware', 'controller', 'render', 'middleware'], array_column($phases, 'name'));
+        $this->assertSame(['middleware', 'controller', 'render', 'middleware', 'sending', 'terminating'], array_column($phases, 'name'));
         $controller = $phases[1];
         $this->assertGreaterThanOrEqual(29, $controller['duration_ms']);
     }
 
-    public function test_the_phases_follow_each_other_without_gaps_and_add_up_to_the_request(): void
+    /** The request's duration ends when it was handled; sending and terminating follow it. */
+    public function test_the_phases_follow_each_other_without_gaps_and_the_request_ends_before_sending(): void
     {
         $this->get('/slow-controller')->assertOk();
 
@@ -58,16 +61,49 @@ class RequestPhasesTest extends TestCase
         foreach ($phases as $phase) {
             $this->assertEqualsWithDelta($cursor, $phase['offset_ms'], 0.01);
             $this->assertGreaterThanOrEqual(0, $phase['duration_ms']);
+            if ($phase['name'] === 'sending') {
+                $this->assertEqualsWithDelta($request['duration_ms'], $cursor, 0.05);
+            }
             $cursor = $phase['offset_ms'] + $phase['duration_ms'];
         }
-        $this->assertEqualsWithDelta($request['duration_ms'], $cursor, 0.05);
+    }
+
+    public function test_terminable_middleware_counts_towards_terminating(): void
+    {
+        $this->get('/slow-terminate')->assertOk();
+
+        $terminating = collect($this->phases())->firstWhere('name', 'terminating');
+        $this->assertGreaterThanOrEqual(19, $terminating['duration_ms']);
+    }
+
+    /** Registered after the agent booted: the trace is sent after it, so its time is in terminating. */
+    public function test_terminating_callbacks_registered_after_the_agent_count_towards_terminating(): void
+    {
+        $this->app->terminating(fn () => usleep(20_000));
+
+        $this->get('/slow-controller')->assertOk();
+
+        $terminating = collect($this->phases())->firstWhere('name', 'terminating');
+        $this->assertGreaterThanOrEqual(19, $terminating['duration_ms']);
+    }
+
+    public function test_a_request_names_the_controller_action_it_ran(): void
+    {
+        $this->get('/flights')->assertOk();
+        $this->get('/slow-controller')->assertOk();
+        $this->get('/nowhere')->assertNotFound();
+
+        $requests = collect($this->sentEntries())->where('type', 'request')->values();
+        $this->assertSame(FlightController::class.'@index', $requests[0]['payload']['action']);
+        $this->assertSame('Closure', $requests[1]['payload']['action']);
+        $this->assertNull($requests[2]['payload']['action']);
     }
 
     public function test_a_request_stopped_by_middleware_has_no_controller_phase(): void
     {
         $this->get('/denied')->assertForbidden();
 
-        $this->assertSame(['middleware'], array_column($this->phases(), 'name'));
+        $this->assertSame(['middleware', 'sending', 'terminating'], array_column($this->phases(), 'name'));
     }
 
     /** The route pipeline renders the exception, so the controller phase lasts until the router prepares that response. */
@@ -84,7 +120,7 @@ class RequestPhasesTest extends TestCase
     {
         $this->get('/nowhere')->assertNotFound();
 
-        $this->assertSame(['middleware'], array_column($this->phases(), 'name'));
+        $this->assertSame(['middleware', 'sending', 'terminating'], array_column($this->phases(), 'name'));
     }
 
     public function test_the_marker_is_added_to_a_route_once_however_often_it_runs(): void
@@ -103,5 +139,26 @@ class DenyAll
     public function handle(Request $request, Closure $next)
     {
         abort(403);
+    }
+}
+
+class SlowTerminate
+{
+    public function handle(Request $request, Closure $next)
+    {
+        return $next($request);
+    }
+
+    public function terminate(Request $request, $response): void
+    {
+        usleep(20_000);
+    }
+}
+
+class FlightController
+{
+    public function index(): string
+    {
+        return 'flights';
     }
 }

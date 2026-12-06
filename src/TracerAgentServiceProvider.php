@@ -4,6 +4,7 @@ namespace Tracer\Agent;
 
 use Composer\Autoload\ClassLoader;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Foundation\Events\Terminating;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Events\PreparingResponse;
 use Illuminate\Routing\Events\ResponsePrepared;
@@ -44,6 +45,7 @@ class TracerAgentServiceProvider extends ServiceProvider
 
         $this->app->singleton(Recorder::class);
         $this->app->singleton(Lifecycle::class);
+        $this->app->singleton(RequestWatcher::class);
         $this->app->singleton(Location::class, fn ($app) => new Location(
             $app->basePath(),
             $app->publicPath(),
@@ -79,13 +81,20 @@ class TracerAgentServiceProvider extends ServiceProvider
             }
         });
 
-        $this->app->terminating(fn () => $this->app->make(Recorder::class)->flush());
+        // A handled request is sent by the callback its Terminating listener adds last, so terminating callbacks
+        // registered after the agent's are measured too.
+        $this->app->terminating(function () {
+            if (! $this->app->make(RequestWatcher::class)->awaitsTerminating()) {
+                $this->app->make(Recorder::class)->flush();
+            }
+        });
     }
 
     /**
      * Mark the points of a request's lifecycle the phases are cut at. Bootstrap ends once every provider booted;
      * the controller starts in MarkController, appended last to the matched route's middleware, and ends when the
-     * router starts preparing its response, which is rendered once that is done.
+     * router starts preparing its response, which is rendered once that is done. Sending lasts until the kernel
+     * starts terminating, and terminating until its last terminating callback, which sends the trace.
      */
     private function watchLifecycle(Dispatcher $events): void
     {
@@ -102,6 +111,18 @@ class TracerAgentServiceProvider extends ServiceProvider
             }
         });
         $events->listen(PreparingResponse::class, fn () => $lifecycle->preparingResponse());
+        $events->listen(Terminating::class, function () use ($lifecycle) {
+            $lifecycle->terminating();
+
+            $watcher = $this->app->make(RequestWatcher::class);
+            if ($watcher->awaitsTerminating()) {
+                // The kernel runs the terminating callbacks after this event, this one as the last of them.
+                $this->app->terminating(function () use ($watcher) {
+                    $watcher->terminated();
+                    $this->app->make(Recorder::class)->flush();
+                });
+            }
+        });
         $events->listen(ResponsePrepared::class, fn () => $lifecycle->responsePrepared());
     }
 

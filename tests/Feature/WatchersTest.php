@@ -101,12 +101,13 @@ class WatchersTest extends TestCase
         $request = $entries[2]['payload'];
         $this->assertIsInt($request['memory']);
         $this->assertGreaterThan(0, $request['memory']);
-        $this->assertSame(['middleware', 'controller', 'render', 'middleware'], array_column($request['phases'], 'name'));
+        $this->assertSame(['middleware', 'controller', 'render', 'middleware', 'sending', 'terminating'], array_column($request['phases'], 'name'));
         unset($request['memory'], $request['phases']);
         $this->assertSame([
             'method' => 'GET',
             'uri' => '/orders/7',
             'route' => '/orders/{order}',
+            'action' => 'Closure',
             'status' => 200,
             'queries' => 2,
             'jobs_queued' => 0,

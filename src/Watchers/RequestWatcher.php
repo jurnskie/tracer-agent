@@ -22,10 +22,21 @@ class RequestWatcher implements Watcher
     /** Route parameters whose values are secrets, matched as part of the name: token, reset_token, … */
     private const SENSITIVE = ['token', 'hash', 'signature', 'secret', 'password'];
 
+    /** Below the dashboard's 512 character limit. */
+    private const MAX_ACTION = 500;
+
     private const OCTANE_REQUEST_RECEIVED = 'Laravel\Octane\Events\RequestReceived';
 
     /** When Octane handed the current request to the worker. */
     private ?float $receivedAt = null;
+
+    /**
+     * The handled request whose sending and terminating are still to be measured: its entry's key, its start, when
+     * it was handled and the phases sent so far.
+     *
+     * @var array{key: string, start: float, handled: float, phases: list<array<string, mixed>>}|null
+     */
+    private ?array $pending = null;
 
     public function __construct(private readonly Recorder $recorder, private readonly Lifecycle $lifecycle) {}
 
@@ -51,21 +62,52 @@ class RequestWatcher implements Watcher
         $start = $this->start($request);
         $end = microtime(true);
         $this->receivedAt = null;
+        $phases = $start === null ? null : $this->lifecycle->phases($start, $end);
 
-        $this->recorder->record(
+        $key = $this->recorder->record(
             'request',
             [
                 'method' => $request->method(),
                 'uri' => Str::limit($path, self::MAX_URI, ''),
                 'route' => $this->route($route, $path, $status),
+                'action' => $route instanceof Route ? Str::limit($route->getActionName(), self::MAX_ACTION, '') : null,
                 'status' => $status,
                 ...$this->recorder->counts(),
                 'memory' => memory_get_peak_usage(true),
-                'phases' => $start === null ? null : $this->lifecycle->phases($start, $end),
+                'phases' => $phases,
             ],
             $start === null ? null : ($end - $start) * 1000,
             $start === null ? null : Carbon::createFromTimestamp($start, 'UTC'),
         );
+
+        $this->pending = $key === null || $start === null || $phases === null
+            ? null
+            : ['key' => $key, 'start' => $start, 'handled' => $end, 'phases' => $phases];
+    }
+
+    /** Whether a handled request still waits for its sending and terminating to be measured. */
+    public function awaitsTerminating(): bool
+    {
+        return $this->pending !== null;
+    }
+
+    /**
+     * Called while the kernel terminates, right before the trace is sent: adds sending the response and
+     * terminating to the handled request's phases. Its duration stays the time until the response was handled.
+     */
+    public function terminated(?float $at = null): void
+    {
+        if ($this->pending === null) {
+            return;
+        }
+
+        ['key' => $key, 'start' => $start, 'handled' => $handled, 'phases' => $phases] = $this->pending;
+        $this->pending = null;
+
+        $after = $this->lifecycle->afterResponse($start, $handled, $at ?? microtime(true));
+        if ($after !== []) {
+            $this->recorder->amend($key, ['phases' => [...$phases, ...$after]]);
+        }
     }
 
     /**
