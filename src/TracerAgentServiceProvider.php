@@ -14,6 +14,7 @@ use ReflectionClass;
 use Tracer\Agent\Http\MarkController;
 use Tracer\Agent\Watchers\ExceptionWatcher;
 use Tracer\Agent\Watchers\JobWatcher;
+use Tracer\Agent\Watchers\OutgoingRequestWatcher;
 use Tracer\Agent\Watchers\QueryWatcher;
 use Tracer\Agent\Watchers\RequestWatcher;
 use Tracer\Agent\Watchers\Watcher;
@@ -26,6 +27,7 @@ class TracerAgentServiceProvider extends ServiceProvider
         ExceptionWatcher::class,
         QueryWatcher::class,
         JobWatcher::class,
+        OutgoingRequestWatcher::class,
     ];
 
     public function register(): void

@@ -5,6 +5,7 @@ namespace Tracer\Agent\Tests;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Orchestra\Testbench\TestCase as Orchestra;
+use Tracer\Agent\HttpTransport;
 use Tracer\Agent\TracerAgentServiceProvider;
 
 abstract class TestCase extends Orchestra
@@ -22,10 +23,14 @@ abstract class TestCase extends Orchestra
         $app['config']->set('database.default', 'testing');
     }
 
-    /** @return list<Request> */
+    /** @return list<Request> the agent's ingest requests, not the ones the app itself made */
     protected function sentRequests(): array
     {
-        return Http::recorded()->map(fn (array $pair) => $pair[0])->values()->all();
+        return Http::recorded()
+            ->map(fn (array $pair) => $pair[0])
+            ->filter(fn (Request $request) => $request->hasHeader(HttpTransport::HEADER))
+            ->values()
+            ->all();
     }
 
     /** @return list<array<string, mixed>> */

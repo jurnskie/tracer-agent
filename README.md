@@ -1,6 +1,6 @@
 # Tracer agent
 
-A Laravel package that watches a monitored app and sends what it sees to a Tracer dashboard. It records four kinds of entries: requests, exceptions, database queries and queue jobs. Entries from one request or one job share a trace id.
+A Laravel package that watches a monitored app and sends what it sees to a Tracer dashboard. It records five kinds of entries: requests, exceptions, database queries, queue jobs and outgoing HTTP requests. Entries from one request or one job share a trace id.
 
 ## Install
 
@@ -54,6 +54,7 @@ Do not install the agent in the dashboard itself. As a safeguard the agent marks
 - A request handled by a catch-all route, one whose parameter matches any path such as Statamic's `/{segments?}`, is grouped by its path, so each page gets its own row. A 404 on such a route stays grouped under the route, and a 404 that matched no route is grouped under `<404>`.
 - Route parameters whose name contains `token`, `hash`, `signature`, `secret` or `password` are replaced by `{name}` in the recorded path.
 - A request sends its `phases`, back to back from its start: `bootstrap` (only when the process booted for this request, so not under Octane), `middleware`, `controller`, `render` and `middleware` again on the way out. The controller starts in a marker middleware the agent appends last to the matched route, and ends when the router starts preparing its response. A request stopped by middleware, or one that matched no route, is all `middleware`. When the controller throws, the route pipeline renders the exception, so that time counts towards `controller`. Sending the response and terminating are not measured.
+- Outgoing requests are the calls the app makes with Laravel's HTTP client (`Http::`), recorded in the trace that made them with method, URL, host, status, duration and the app frame that made the call. Only scheme, host, port and path are sent: the query string and credentials in the URL stay in the app. A call that got no response (a failed connection) has no status. Guzzle used directly, without the HTTP client, is not recorded.
 - Durations start when the request reached the worker: under Octane at `RequestReceived`, otherwise at the newer of `LARAVEL_START` and `REQUEST_TIME_FLOAT`. Queries and jobs are placed at the moment they started.
 
 ## Tests

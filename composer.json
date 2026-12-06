@@ -1,6 +1,6 @@
 {
     "name": "jurnskie/tracer-agent",
-    "description": "Collects requests, exceptions, queries and jobs from a Laravel app and sends them to a Tracer dashboard.",
+    "description": "Collects requests, exceptions, queries, jobs and outgoing HTTP requests from a Laravel app and sends them to a Tracer dashboard.",
     "type": "library",
     "license": "MIT",
     "require": {
