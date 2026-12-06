@@ -61,7 +61,7 @@ Do not install the agent in the dashboard itself. As a safeguard the agent marks
 
 ## Upgrading
 
-Deploy the dashboard before you upgrade the agent. A dashboard drops payload keys it does not know (`phases`, `handled`, `source`), but it answers 422 to an entry type it does not know and then stores nothing of that batch. This agent sends `outgoing_request` entries, so a dashboard older than the release that added them loses every batch that contains an outgoing call.
+Deploy the dashboard before you upgrade the agent. A dashboard drops payload keys it does not know (`phases`, `handled`, `source`) and skips entries of a type it does not know, but dashboards from before that skip answer 422 to an unknown type and store nothing of the batch. This agent sends `outgoing_request` entries, so a dashboard older than the release that added them loses every batch that contains an outgoing call.
 
 ## Tests
 
