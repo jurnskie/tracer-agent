@@ -110,6 +110,7 @@ class WatchersTest extends TestCase
             'status' => 200,
             'queries' => 2,
             'jobs_queued' => 0,
+            'cache' => ['hits' => 0, 'misses' => 0, 'writes' => 0, 'ms' => 0.0],
         ], $request);
     }
 
@@ -124,11 +125,11 @@ class WatchersTest extends TestCase
         $push('redis');
         $push('sync');
 
-        $this->assertSame(['queries' => 0, 'jobs_queued' => 2], $recorder->counts());
+        $this->assertSame(['queries' => 0, 'jobs_queued' => 2, 'cache' => ['hits' => 0, 'misses' => 0, 'writes' => 0, 'ms' => 0.0]], $recorder->counts());
 
         $recorder->flush();
 
-        $this->assertSame(['queries' => 0, 'jobs_queued' => 0], $recorder->counts());
+        $this->assertSame(['queries' => 0, 'jobs_queued' => 0, 'cache' => ['hits' => 0, 'misses' => 0, 'writes' => 0, 'ms' => 0.0]], $recorder->counts());
     }
 
     #[Test]

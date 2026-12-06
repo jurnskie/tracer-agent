@@ -34,4 +34,10 @@ return [
      */
     'capture_source' => env('TRACER_CAPTURE_SOURCE', true),
 
+    /*
+     | Record cache reads, writes and forgets. Every operation is counted per request; misses, writes, forgets and
+     | hits of 1 ms or more are sent with their key (at most 200 per request). Turn off when keys hold personal data.
+     */
+    'capture_cache' => env('TRACER_CAPTURE_CACHE', true),
+
 ];

@@ -57,11 +57,12 @@ Do not install the agent in the dashboard itself. As a safeguard the agent marks
 - Outgoing requests are the calls the app makes with Laravel's HTTP client (`Http::`), recorded in the trace that made them with method, URL, host, status, duration and the app frame that made the call. Only scheme, host, port and path are sent: the query string and credentials in the URL stay in the app. A call that got no response (a failed connection) has no status. Guzzle used directly, without the HTTP client, is not recorded.
 - An exception carries `handled`: `false` when it became the response of the request or made a worker job fail, `true` when the app caught and reported it itself inside a request or worker job, and `null` outside both (a command, a scheduled task), where the agent cannot tell.
 - The line that threw and the first five app frames of a stack trace carry `source`: the line itself and the five lines around it (`start` is the first line's number). Only the app's own files are read, never vendor code. Set `TRACER_CAPTURE_SOURCE=false` to keep source code in the app.
+- Cache reads, writes and forgets (Laravel's cache events) are timed per key. A request and a worker job send `cache` with every operation counted (`hits`, `misses`, `writes`, `ms` summed). Misses, writes, forgets and hits of 1 ms or more are also recorded as `cache` entries with store, key, operation and the app frame, at most 200 per trace; fast hits are only counted, so a Statamic page that reads hundreds of Stache keys stays small. Keys are sent as they are: set `TRACER_CAPTURE_CACHE=false` when they hold personal data.
 - Durations start when the request reached the worker: under Octane at `RequestReceived`, otherwise at the newer of `LARAVEL_START` and `REQUEST_TIME_FLOAT`. Queries and jobs are placed at the moment they started.
 
 ## Upgrading
 
-Deploy the dashboard before you upgrade the agent. A dashboard drops payload keys it does not know (`phases`, `handled`, `source`) and skips entries of a type it does not know, but dashboards from before that skip answer 422 to an unknown type and store nothing of the batch. This agent sends `outgoing_request` entries, so a dashboard older than the release that added them loses every batch that contains an outgoing call.
+Deploy the dashboard before you upgrade the agent. A dashboard drops payload keys it does not know (`phases`, `handled`, `source`, `cache`) and skips entries of a type it does not know, but dashboards from before that skip answer 422 to an unknown type and store nothing of the batch. This agent sends `outgoing_request` entries, so a dashboard older than the release that added them loses every batch that contains an outgoing call.
 
 ## Tests
 

@@ -29,9 +29,14 @@ class Recorder
     /**
      * What the current trace did, counted apart from the buffer so a sent or dropped entry still counts.
      *
-     * @var array{queries: int, jobs_queued: int}
+     * @var array{queries: int, jobs_queued: int, cache: array{hits: int, misses: int, writes: int, ms: float}}
      */
-    private array $counts = ['queries' => 0, 'jobs_queued' => 0];
+    private array $counts = self::NO_COUNTS;
+
+    private const NO_COUNTS = ['queries' => 0, 'jobs_queued' => 0, 'cache' => ['hits' => 0, 'misses' => 0, 'writes' => 0, 'ms' => 0.0]];
+
+    /** @var array<string, int> entries recorded in the current trace, per type */
+    private array $recorded = [];
 
     public function __construct(private readonly Transport $transport) {}
 
@@ -49,6 +54,7 @@ class Recorder
         if ($type === 'query') {
             $this->counts['queries']++;
         }
+        $this->recorded[$type] = ($this->recorded[$type] ?? 0) + 1;
 
         $entry = [
             'type' => $type,
@@ -97,10 +103,35 @@ class Recorder
         }
     }
 
+    /** Count a cache operation of the current trace: hit, miss, write or forget, and how long it took. */
+    public function countCache(string $result, float $durationMs): void
+    {
+        if ($this->flushing || $this->ignoring) {
+            return;
+        }
+
+        $bucket = match ($result) {
+            'hit' => 'hits',
+            'miss' => 'misses',
+            'write', 'write_failed' => 'writes',
+            default => null,
+        };
+        if ($bucket !== null) {
+            $this->counts['cache'][$bucket]++;
+        }
+        $this->counts['cache']['ms'] = round($this->counts['cache']['ms'] + $durationMs, 3);
+    }
+
+    /** How many entries of a type the current trace recorded so far, sent or still buffered. */
+    public function recordedInTrace(string $type): int
+    {
+        return $this->recorded[$type] ?? 0;
+    }
+
     /**
-     * The queries recorded and the jobs queued in the current trace so far.
+     * The queries recorded, the jobs queued and the cache operations of the current trace so far.
      *
-     * @return array{queries: int, jobs_queued: int}
+     * @return array{queries: int, jobs_queued: int, cache: array{hits: int, misses: int, writes: int, ms: float}}
      */
     public function counts(): array
     {
@@ -123,7 +154,8 @@ class Recorder
     public function startTrace(): void
     {
         $this->traceId = null;
-        $this->counts = ['queries' => 0, 'jobs_queued' => 0];
+        $this->counts = self::NO_COUNTS;
+        $this->recorded = [];
     }
 
     /** Send everything buffered, then forget it and the trace id, even when sending failed. */
@@ -138,7 +170,8 @@ class Recorder
         $this->generation++;
         $this->traceId = null;
         $this->ignoring = false;
-        $this->counts = ['queries' => 0, 'jobs_queued' => 0];
+        $this->counts = self::NO_COUNTS;
+        $this->recorded = [];
 
         $this->send($entries);
     }

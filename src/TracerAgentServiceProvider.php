@@ -12,6 +12,7 @@ use Illuminate\Routing\Events\Routing;
 use Illuminate\Support\ServiceProvider;
 use ReflectionClass;
 use Tracer\Agent\Http\MarkController;
+use Tracer\Agent\Watchers\CacheWatcher;
 use Tracer\Agent\Watchers\ExceptionWatcher;
 use Tracer\Agent\Watchers\JobWatcher;
 use Tracer\Agent\Watchers\OutgoingRequestWatcher;
@@ -28,6 +29,7 @@ class TracerAgentServiceProvider extends ServiceProvider
         QueryWatcher::class,
         JobWatcher::class,
         OutgoingRequestWatcher::class,
+        CacheWatcher::class,
     ];
 
     public function register(): void
@@ -64,6 +66,9 @@ class TracerAgentServiceProvider extends ServiceProvider
         $this->watchLifecycle($events);
 
         foreach (self::WATCHERS as $watcher) {
+            if ($watcher === CacheWatcher::class && ! config('tracer-agent.capture_cache', true)) {
+                continue;
+            }
             $this->app->make($watcher)->register($events);
         }
 
