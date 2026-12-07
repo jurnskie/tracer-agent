@@ -18,11 +18,13 @@ class RemoteSettingsTest extends TestCase
 
         $this->path = $this->app->storagePath('framework/tracer-agent-settings.json');
         @unlink($this->path);
+        @unlink($this->path.'.checked');
     }
 
     protected function tearDown(): void
     {
         @unlink($this->path);
+        @unlink($this->path.'.checked');
 
         parent::tearDown();
     }
@@ -33,10 +35,16 @@ class RemoteSettingsTest extends TestCase
         $router->get('/health', fn () => 'ok');
     }
 
-    /** @param  array<string, mixed>  $settings */
+    /** @var array<string, mixed>|null what the dashboard answers; null until the fake is set up */
+    private ?array $answer = null;
+
+    /** @param  array<string, mixed>  $settings  the settings every following answer carries */
     private function dashboardAnswers(array $settings): void
     {
-        Http::fake(['*' => Http::response(['accepted' => 1, 'skipped' => 0, 'settings' => $settings], 202)]);
+        if ($this->answer === null) {
+            Http::fake(['*' => fn () => Http::response(['accepted' => 1, 'skipped' => 0, 'settings' => $this->answer], 202)]);
+        }
+        $this->answer = $settings;
     }
 
     public function test_settings_from_the_response_apply_at_once_and_are_kept_for_the_next_request(): void
@@ -90,5 +98,30 @@ class RemoteSettingsTest extends TestCase
 
         $settings->received(['version' => str_repeat('e', 40)]);
         $this->assertSame(1.0, config('tracer-agent.sample_rate'));
+    }
+
+    public function test_a_dropped_trace_asks_for_the_settings_at_most_once_a_minute(): void
+    {
+        $this->dashboardAnswers(['sample_rate' => 0, 'version' => str_repeat('f', 40)]);
+        $this->get('/ok')->assertOk();
+        $this->assertSame(0, config('tracer-agent.sample_rate'));
+
+        // The panel turns sampling back up: dropped traces send nothing, so the agent asks for it.
+        $this->dashboardAnswers(['version' => str_repeat('0', 40)]);
+        $this->get('/ok')->assertOk();
+        $this->get('/ok')->assertOk();
+
+        $this->assertCount(1, $this->settingsChecks());
+        $this->assertSame(str_repeat('f', 40), $this->settingsChecks()[0]->header(HttpTransport::SETTINGS_HEADER)[0]);
+        $this->assertSame(1.0, (float) config('tracer-agent.sample_rate'));
+        $this->assertCount(2, $this->sentRequests(), 'the trace before the check was dropped, the one after it sent again');
+
+        // A minute later the next dropped trace may ask again.
+        $this->dashboardAnswers(['sample_rate' => 0, 'version' => str_repeat('1', 40)]);
+        $this->get('/ok')->assertOk();
+        $this->get('/ok')->assertOk();
+        touch($this->path.'.checked', time() - RemoteSettings::CHECK_SECONDS);
+        $this->get('/ok')->assertOk();
+        $this->assertCount(2, $this->settingsChecks());
     }
 }

@@ -23,6 +23,9 @@ class RemoteSettings
         'capture_source' => 'capture_source',
     ];
 
+    /** How long a check for new settings counts, across all of the app's processes. */
+    public const CHECK_SECONDS = 60;
+
     private ?string $version = null;
 
     /** @var array<string, mixed>|null the app's own values, before any settings were laid over them */
@@ -42,6 +45,28 @@ class RemoteSettings
         if (is_array($stored)) {
             $this->apply($stored);
         }
+    }
+
+    /**
+     * Whether it is time to ask the dashboard for the settings, claiming the check when it is. The time of the last
+     * check is a file's, so PHP-FPM workers share it: an app asks at most about once a minute, not once per worker.
+     */
+    public function checkDue(): bool
+    {
+        $marker = $this->path.'.checked';
+        clearstatcache(true, $marker);
+        $checked = @filemtime($marker);
+
+        if ($checked !== false && time() - $checked < self::CHECK_SECONDS) {
+            return false;
+        }
+
+        $directory = dirname($marker);
+        if (! is_dir($directory)) {
+            @mkdir($directory, 0755, true);
+        }
+
+        return @touch($marker);
     }
 
     /** The version of the settings in use, null before any arrived. */

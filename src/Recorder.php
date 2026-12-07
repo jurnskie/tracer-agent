@@ -212,6 +212,7 @@ class Recorder
         }
 
         $entries = $this->sampled($this->buffer, $this->traceEvery ?? $this->configuredEvery($this->buffer), $this->sentEarly);
+        $dropped = $entries === [] && $this->buffer !== [];
         $this->buffer = [];
         $this->generation++;
         $this->traceId = null;
@@ -221,7 +222,7 @@ class Recorder
         $this->traceEvery = null;
         $this->sentEarly = false;
 
-        $this->send($entries);
+        $this->send($entries, checkSettings: $dropped);
     }
 
     /**
@@ -290,13 +291,19 @@ class Recorder
      * queries of earlier batches to it when it arrives. Stops at the first batch that cannot reach the
      * dashboard, so an outage costs one timeout, not one per batch.
      *
+     * A trace the lottery dropped brings no ingest response, so no new settings: the transport asks for them instead,
+     * as often as it allows (at most once a minute), so a sample rate turned back up still arrives soon.
+     *
      * @param  list<array<string, mixed>>  $entries
      */
-    private function send(array $entries): void
+    private function send(array $entries, bool $checkSettings = false): void
     {
         $this->flushing = true;
 
         try {
+            if ($checkSettings && $this->transport instanceof ChecksSettings) {
+                $this->transport->checkSettings();
+            }
             foreach (array_chunk($entries, self::BATCH_SIZE) as $chunk) {
                 if (! $this->transport->send($chunk)) {
                     return;

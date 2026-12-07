@@ -28,7 +28,7 @@ abstract class TestCase extends Orchestra
     {
         return Http::recorded()
             ->map(fn (array $pair) => $pair[0])
-            ->filter(fn (Request $request) => $request->hasHeader(HttpTransport::HEADER))
+            ->filter(fn (Request $request) => $request->hasHeader(HttpTransport::HEADER) && $request->method() === 'POST')
             ->values()
             ->all();
     }
@@ -37,5 +37,15 @@ abstract class TestCase extends Orchestra
     protected function sentEntries(): array
     {
         return collect($this->sentRequests())->flatMap(fn (Request $request) => $request->data()['entries'])->all();
+    }
+
+    /** @return list<Request> the agent's requests for its settings alone */
+    protected function settingsChecks(): array
+    {
+        return Http::recorded()
+            ->map(fn (array $pair) => $pair[0])
+            ->filter(fn (Request $request) => $request->hasHeader(HttpTransport::HEADER) && $request->method() === 'GET')
+            ->values()
+            ->all();
     }
 }
